@@ -14,8 +14,6 @@ pub struct PendingSnip {
     pub image: RgbaImage,
     pub monitor_x: i32,
     pub monitor_y: i32,
-    pub monitor_width: u32,
-    pub monitor_height: u32,
     pub scale_factor: f64,
 }
 
@@ -71,8 +69,6 @@ pub fn capture_active_monitor_raw() -> Result<PendingSnip, String> {
     let monitor = find_active_monitor()?;
     let mx = monitor.x().map_err(|e| format!("monitor.x failed: {e}"))?;
     let my = monitor.y().map_err(|e| format!("monitor.y failed: {e}"))?;
-    let mw = monitor.width().map_err(|e| format!("monitor.width failed: {e}"))?;
-    let mh = monitor.height().map_err(|e| format!("monitor.height failed: {e}"))?;
     let scale = monitor
         .scale_factor()
         .map_err(|e| format!("monitor.scale_factor failed: {e}"))? as f64;
@@ -84,8 +80,6 @@ pub fn capture_active_monitor_raw() -> Result<PendingSnip, String> {
         image: img,
         monitor_x: mx,
         monitor_y: my,
-        monitor_width: mw,
-        monitor_height: mh,
         scale_factor: if scale.is_finite() && scale > 0.0 {
             scale
         } else {

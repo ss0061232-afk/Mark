@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="en" class="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Mark</title>
+    <link rel="stylesheet" href="./vendor/katex/katex.min.css" />
+    <link rel="stylesheet" href="./style.css" />
+  </head>
+  <body>
+    <div id="app-shell">
+      <header data-tauri-drag-region class="app-header">
+        <div data-tauri-drag-region class="header-left">
+          <span data-tauri-drag-region class="app-title">Mark</span>
+          <button
+            id="mode-btn"
+            type="button"
+            title="Toggle Stealth / Interactive"
+            class="mode-pill mode-stealth"
+          >
+            STEALTH
+          </button>
+          <span id="streaming-badge" class="streaming-badge" hidden>
+            <span class="pulse-dot"></span>
+            Streaming
+          </span>
+        </div>
+
+        <div class="header-actions">
+          <button
+            id="stop-btn"
+            type="button"
+            aria-label="Stop stream"
+            class="icon-btn icon-btn-stop"
+            hidden
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+              <rect x="6" y="6" width="12" height="12" rx="1"></rect>
+            </svg>
+          </button>
+          <button
+            id="settings-btn"
+            type="button"
+            aria-label="Open settings"
+            class="icon-btn"
+          >
+            <svg id="icon-gear" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="3"></circle>
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.77 1 1.42 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+            </svg>
+            <svg id="icon-close" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true" hidden>
+              <line x1="18" y1="6" x2="6" y2="18"></line>
+              <line x1="6" y1="6" x2="18" y2="18"></line>
+            </svg>
+          </button>
+        </div>
+      </header>
+
+      <main id="scroll-area" class="overlay-scroll app-main">
+        <form id="settings-panel" class="settings-form" hidden>
+          <div class="field">
+            <label for="api-key">Coarena API Key (Windows Credential Manager)</label>
+            <div class="input-row">
+              <input id="api-key" type="password" placeholder="coa_..." autocomplete="off" />
+              <button id="toggle-key" type="button" aria-label="Show API key" class="eye-btn">
+                <svg id="icon-eye" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
+                  <circle cx="12" cy="12" r="3"></circle>
+                </svg>
+                <svg id="icon-eye-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden>
+                  <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"></path>
+                  <line x1="1" y1="1" x2="23" y2="23"></line>
+                </svg>
+              </button>
+            </div>
+          </div>
+
+          <div class="field">
+            <div class="label-row">
+              <label for="base-url">Base URL</label>
+              <button id="preset-btn" type="button" class="link-btn">
+                Use Coarena DeepSeek preset
+              </button>
+            </div>
+            <input id="base-url" type="url" />
+          </div>
+
+          <div class="field">
+            <label for="model">Model</label>
+            <input id="model" type="text" />
+          </div>
+
+          <div class="field">
+            <label for="reasoning-effort">Reasoning Effort</label>
+            <select id="reasoning-effort">
+              <option value="default">Default (server/model default)</option>
+              <option value="low">Low</option>
+              <option value="medium">Medium</option>
+              <option value="high">High</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label for="system-prompt">System Prompt</label>
+            <textarea id="system-prompt" rows="3" class="overlay-scroll"></textarea>
+          </div>
+
+          <div class="field">
+            <div class="label-row">
+              <label for="opacity-slider">Opacity</label>
+              <span id="opacity-value" class="tabular-nums">82%</span>
+            </div>
+            <input id="opacity-slider" type="range" min="0.40" max="0.95" step="0.01" value="0.82" />
+          </div>
+
+          <fieldset class="hotkeys-box">
+            <legend>Global Hotkeys</legend>
+            <div class="hotkeys-grid">
+              <div>
+                <label for="hk-captureFull">Full Monitor Capture</label>
+                <input id="hk-captureFull" type="text" />
+              </div>
+              <div>
+                <label for="hk-captureSnip">Region Snip</label>
+                <input id="hk-captureSnip" type="text" />
+              </div>
+              <div>
+                <label for="hk-toggleVisibility">Show / Hide</label>
+                <input id="hk-toggleVisibility" type="text" />
+              </div>
+              <div>
+                <label for="hk-toggleMode">Toggle Mode</label>
+                <input id="hk-toggleMode" type="text" />
+              </div>
+              <div>
+                <label for="hk-scrollUp">Scroll Up</label>
+                <input id="hk-scrollUp" type="text" />
+              </div>
+              <div>
+                <label for="hk-scrollDown">Scroll Down</label>
+                <input id="hk-scrollDown" type="text" />
+              </div>
+              <div>
+                <label for="hk-cancelClear">Cancel / Clear</label>
+                <input id="hk-cancelClear" type="text" />
+              </div>
+            </div>
+          </fieldset>
+
+          <p id="settings-status" role="status" class="status-msg" hidden></p>
+
+          <div class="form-actions">
+            <button id="cancel-settings" type="button" class="btn-secondary">Cancel</button>
+            <button id="save-settings" type="submit" class="btn-primary">Save</button>
+          </div>
+        </form>
+
+        <div id="error-box" role="alert" class="error-box" hidden></div>
+
+        <div id="output" class="markdown-body" hidden></div>
+
+        <div id="empty-state" class="empty-state">
+          <p class="empty-title">Stateless Visual Overlay Ready</p>
+          <p class="empty-desc">
+            Press <kbd id="hint-full">Ctrl+Alt+S</kbd> for full monitor or
+            <kbd id="hint-snip">Ctrl+Alt+A</kbd> to snip a region.
+          </p>
+          <p class="empty-sub">
+            Press <kbd id="hint-mode">Ctrl+Alt+I</kbd> to toggle Interactive mode for dragging,
+            copying, and Settings.
+          </p>
+        </div>
+      </main>
+
+      <footer class="app-footer">
+        <span id="foot-full">Ctrl+Alt+S Full</span>
+        <span id="foot-snip">Ctrl+Alt+A Snip</span>
+        <span id="foot-mode">Ctrl+Alt+I Mode</span>
+        <span id="foot-hide">Ctrl+Alt+H Hide</span>
+        <span id="foot-clear">Ctrl+Alt+X Clear</span>
+      </footer>
+    </div>
+
+    <script src="./vendor/katex/katex.min.js"></script>
+    <script src="./app.js"></script>
+  </body>
+</html>

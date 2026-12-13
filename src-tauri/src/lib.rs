@@ -1,16 +1,17 @@
 mod ai;
 mod capture;
+mod markdown;
 mod settings;
+mod snip;
 mod stealth;
 
-use capture::PendingSnip;
 use settings::{HotkeyConfig, Settings};
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use tauri::menu::{MenuBuilder, MenuItemBuilder};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 use tokio::task::AbortHandle;
 
@@ -19,7 +20,6 @@ pub struct AppState {
     pub interactive: AtomicBool,
     pub active_stream: Mutex<Option<AbortHandle>>,
     pub stream_gen: AtomicU64,
-    pub pending_snip: Mutex<Option<PendingSnip>>,
     pub snip_escape_registered: AtomicBool,
 }
 
@@ -43,7 +43,7 @@ fn parse_shortcut(raw: &str, label: &str) -> Result<Shortcut, String> {
         .map_err(|e| format!("invalid shortcut for {label} ('{raw}'): {e}"))
 }
 
-fn register_snip_escape(app: &AppHandle) {
+pub(crate) fn register_snip_escape(app: &AppHandle) {
     let Ok(esc) = Shortcut::from_str("Escape") else {
         return;
     };
@@ -52,9 +52,9 @@ fn register_snip_escape(app: &AppHandle) {
         return;
     }
     if gs
-        .on_shortcut(esc, |app, _, event| {
+        .on_shortcut(esc, |_app, _, event| {
             if event.state == ShortcutState::Pressed {
-                cancel_snip_inner(app);
+                snip::cancel_active_snip();
             }
         })
         .is_ok()
@@ -65,7 +65,7 @@ fn register_snip_escape(app: &AppHandle) {
     }
 }
 
-fn unregister_snip_escape(app: &AppHandle) {
+pub(crate) fn unregister_snip_escape(app: &AppHandle) {
     let state = app.state::<AppState>();
     if !state.snip_escape_registered.swap(false, Ordering::SeqCst) {
         return;
@@ -73,20 +73,6 @@ fn unregister_snip_escape(app: &AppHandle) {
     if let Ok(esc) = Shortcut::from_str("Escape") {
         let _ = app.global_shortcut().unregister(esc);
     }
-}
-
-fn cancel_snip_inner(app: &AppHandle) {
-    if let Ok(mut guard) = app.state::<AppState>().pending_snip.lock() {
-        *guard = None;
-    }
-    unregister_snip_escape(app);
-    let _ = app.emit("snip-reset", ());
-    let app_hide = app.clone();
-    let _ = app.run_on_main_thread(move || {
-        if let Some(win) = app_hide.get_webview_window("snip") {
-            let _ = stealth::hide_window(&win);
-        }
-    });
 }
 
 fn toggle_main_visibility(app: &AppHandle) {
@@ -134,63 +120,16 @@ fn trigger_full_capture(app: &AppHandle) {
 fn trigger_region_snip(app: &AppHandle) {
     let app_handle = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let pending = match capture::capture_active_monitor_raw() {
-            Ok(p) => p,
+        match capture::capture_active_monitor_raw() {
+            Ok(pending) => {
+                if let Err(err) = snip::open_snip_overlay(app_handle.clone(), pending) {
+                    let _ = app_handle.emit("ai-error", err);
+                }
+            }
             Err(err) => {
                 let _ = app_handle.emit("ai-error", err);
-                return;
             }
-        };
-        let mx = pending.monitor_x;
-        let my = pending.monitor_y;
-        let mw = pending.monitor_width;
-        let mh = pending.monitor_height;
-
-        if let Ok(mut guard) = app_handle.state::<AppState>().pending_snip.lock() {
-            *guard = Some(pending);
         }
-
-        let app_for_main = app_handle.clone();
-        let _ = app_handle.run_on_main_thread(move || {
-            let win = match app_for_main.get_webview_window("snip") {
-                Some(existing) => existing,
-                None => match WebviewWindowBuilder::new(
-                    &app_for_main,
-                    "snip",
-                    WebviewUrl::App("index.html#snip".into()),
-                )
-                .title("Mark Snip")
-                .decorations(false)
-                .transparent(true)
-                .always_on_top(true)
-                .skip_taskbar(true)
-                .resizable(false)
-                .shadow(false)
-                .focused(false)
-                .visible(false)
-                .build()
-                {
-                    Ok(created) => created,
-                    Err(err) => {
-                        let _ = app_for_main.emit("ai-error", format!("snip window failed: {err}"));
-                        return;
-                    }
-                },
-            };
-
-            match stealth::position_snip_window_physical(&win, mx, my, mw, mh) {
-                Ok(()) => {
-                    let _ = app_for_main.emit("snip-reset", ());
-                    register_snip_escape(&app_for_main);
-                }
-                Err(err) => {
-                    if let Ok(mut guard) = app_for_main.state::<AppState>().pending_snip.lock() {
-                        *guard = None;
-                    }
-                    let _ = app_for_main.emit("ai-error", err);
-                }
-            }
-        });
     });
 }
 
@@ -254,7 +193,7 @@ fn register_shortcuts(app: &AppHandle, hotkeys: &HotkeyConfig) -> Result<(), Str
 
     gs.on_shortcut(s_cancel, |app, _, event| {
         if event.state == ShortcutState::Pressed {
-            cancel_snip_inner(app);
+            snip::cancel_active_snip();
             ai::cancel_active_stream(app, true);
         }
     })
@@ -313,44 +252,6 @@ fn cancel_stream(app: AppHandle) {
 }
 
 #[tauri::command]
-fn submit_snip_region(
-    app: AppHandle,
-    state: tauri::State<'_, AppState>,
-    x: f64,
-    y: f64,
-    width: f64,
-    height: f64,
-) -> Result<(), String> {
-    unregister_snip_escape(&app);
-    let win_scale = app
-        .get_webview_window("snip")
-        .and_then(|w| w.scale_factor().ok());
-    let app_hide = app.clone();
-    let _ = app.run_on_main_thread(move || {
-        if let Some(w) = app_hide.get_webview_window("snip") {
-            let _ = stealth::hide_window(&w);
-        }
-    });
-
-    let pending = state
-        .pending_snip
-        .lock()
-        .map_err(|_| "pending_snip lock poisoned".to_string())?
-        .take()
-        .ok_or_else(|| "no active snip capture in RAM".to_string())?;
-
-    let b64 = capture::crop_pending_snip_to_base64(&pending, x, y, width, height, win_scale)?;
-    ai::start_stateless_stream(app, b64);
-    Ok(())
-}
-
-#[tauri::command]
-fn cancel_snip(app: AppHandle) -> Result<(), String> {
-    cancel_snip_inner(&app);
-    Ok(())
-}
-
-#[tauri::command]
 fn toggle_interactive_mode(app: AppHandle) -> Result<String, String> {
     toggle_mode_inner(&app)
 }
@@ -366,7 +267,6 @@ pub fn run() {
             interactive: AtomicBool::new(false),
             active_stream: Mutex::new(None),
             stream_gen: AtomicU64::new(0),
-            pending_snip: Mutex::new(None),
             snip_escape_registered: AtomicBool::new(false),
         })
         .plugin(tauri_plugin_global_shortcut::Builder::new().build());
@@ -380,13 +280,11 @@ pub fn run() {
                 let app = window.app_handle().clone();
                 let label = window.label().to_string();
                 let _ = app.clone().run_on_main_thread(move || {
-                    if let Some(win) = app.get_webview_window(&label) {
-                        if label == "main" {
+                    if label == "main" {
+                        if let Some(win) = app.get_webview_window("main") {
                             let interactive =
                                 app.state::<AppState>().interactive.load(Ordering::SeqCst);
                             let _ = stealth::apply_mode(&win, interactive);
-                        } else if label == "snip" {
-                            let _ = stealth::apply_snip_stealth(&win);
                         }
                     }
                 });
@@ -449,8 +347,6 @@ pub fn run() {
             get_api_key,
             save_api_key,
             cancel_stream,
-            submit_snip_region,
-            cancel_snip,
             toggle_interactive_mode,
         ])
         .run(tauri::generate_context!())

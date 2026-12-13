@@ -4,10 +4,7 @@
   "version": "0.1.0",
   "identifier": "com.mark.overlay",
   "build": {
-    "beforeDevCommand": "npm.cmd run dev",
-    "devUrl": "http://localhost:1420",
-    "beforeBuildCommand": "npm.cmd run build",
-    "frontendDist": "../dist"
+    "frontendDist": "../ui"
   },
   "app": {
     "withGlobalTauri": true,

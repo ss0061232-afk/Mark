@@ -1,5 +1,6 @@
 fn main() {
     println!("cargo:rerun-if-changed=capabilities");
+    println!("cargo:rerun-if-changed=../ui");
     let pattern = if std::env::var("PROFILE").as_deref() == Ok("release") {
         "./capabilities/*.json"
     } else {

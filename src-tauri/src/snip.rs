@@ -1,0 +1,706 @@
+use crate::capture::{self, PendingSnip};
+use crate::{ai, register_snip_escape, unregister_snip_escape};
+use tauri::{AppHandle, Emitter};
+
+pub fn clamp_drag_point(x: i32, y: i32, w: i32, h: i32) -> (i32, i32) {
+    (x.clamp(0, w.max(0)), y.clamp(0, h.max(0)))
+}
+
+pub fn normalized_rect(ax: i32, ay: i32, bx: i32, by: i32) -> (i32, i32, i32, i32) {
+    (ax.min(bx), ay.min(by), ax.max(bx), ay.max(by))
+}
+
+pub fn rgba_to_bgra_pair(rgba: &[u8]) -> (Vec<u8>, Vec<u8>) {
+    let mut bright = Vec::with_capacity(rgba.len());
+    let mut dim = Vec::with_capacity(rgba.len());
+    for px in rgba.chunks_exact(4) {
+        let (r, g, b) = (px[0], px[1], px[2]);
+        bright.extend_from_slice(&[b, g, r, 255]);
+        dim.extend_from_slice(&[
+            ((b as u16 * 135) >> 8) as u8,
+            ((g as u16 * 135) >> 8) as u8,
+            ((r as u16 * 135) >> 8) as u8,
+            255,
+        ]);
+    }
+    (bright, dim)
+}
+
+#[cfg(target_os = "windows")]
+mod win {
+    use super::*;
+    use core::ffi::c_void;
+    use std::mem;
+    use std::ptr;
+    use std::sync::atomic::{AtomicIsize, Ordering};
+    use std::sync::Once;
+    use std::time::Duration;
+    use windows::core::{w, PCWSTR};
+    use windows::Win32::Foundation::{COLORREF, HANDLE, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+    use windows::Win32::Graphics::Gdi::{
+        BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateDIBSection,
+        CreateFontW, CreatePen, CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, EndPaint,
+        FrameRect, GetDC, InvalidateRect, ReleaseDC, RoundRect, SelectObject, SetBkMode,
+        SetTextColor, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, DT_CALCRECT,
+        DT_CENTER, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, HBITMAP, HBRUSH, HDC, HFONT, HGDIOBJ,
+        PAINTSTRUCT, PS_SOLID, SRCCOPY, TRANSPARENT,
+    };
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
+        GetWindowLongPtrW, LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassExW, SetCursor,
+        SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage,
+        CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, HMENU, HWND_TOPMOST, IDC_CROSS, MA_NOACTIVATE, MSG,
+        SWP_FRAMECHANGED, SWP_NOACTIVATE, SW_SHOWNOACTIVATE, WINDOW_DISPLAY_AFFINITY,
+        WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_LBUTTONDOWN,
+        WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP,
+        WM_SETCURSOR, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    };
+
+    const WDA_EXCLUDEFROMCAPTURE: WINDOW_DISPLAY_AFFINITY = WINDOW_DISPLAY_AFFINITY(0x0000_0011);
+    const CLASS_NAME: PCWSTR = w!("MarkNativeSnipOverlay");
+    static REGISTER_CLASS: Once = Once::new();
+    static SNIP_HWND: AtomicIsize = AtomicIsize::new(0);
+
+    struct SnipState {
+        img_w: i32,
+        img_h: i32,
+        scale: f64,
+        dim_dc: HDC,
+        dim_bmp: HBITMAP,
+        dim_old: HGDIOBJ,
+        bright_dc: HDC,
+        bright_bmp: HBITMAP,
+        bright_old: HGDIOBJ,
+        back_dc: HDC,
+        back_bmp: HBITMAP,
+        back_old: HGDIOBJ,
+        font: HFONT,
+        dragging: bool,
+        start_x: i32,
+        start_y: i32,
+        curr_x: i32,
+        curr_y: i32,
+        selected: Option<(i32, i32, i32, i32)>,
+    }
+
+    impl Drop for SnipState {
+        fn drop(&mut self) {
+            unsafe {
+                if !self.dim_dc.is_invalid() {
+                    let _ = SelectObject(self.dim_dc, self.dim_old);
+                    if !self.dim_bmp.is_invalid() {
+                        let _ = DeleteObject(self.dim_bmp);
+                    }
+                    let _ = DeleteDC(self.dim_dc);
+                }
+                if !self.bright_dc.is_invalid() {
+                    let _ = SelectObject(self.bright_dc, self.bright_old);
+                    if !self.bright_bmp.is_invalid() {
+                        let _ = DeleteObject(self.bright_bmp);
+                    }
+                    let _ = DeleteDC(self.bright_dc);
+                }
+                if !self.back_dc.is_invalid() {
+                    let _ = SelectObject(self.back_dc, self.back_old);
+                    if !self.back_bmp.is_invalid() {
+                        let _ = DeleteObject(self.back_bmp);
+                    }
+                    let _ = DeleteDC(self.back_dc);
+                }
+                if !self.font.is_invalid() {
+                    let _ = DeleteObject(self.font);
+                }
+            }
+        }
+    }
+
+    unsafe fn create_bgra_dib(
+        bgra: &[u8],
+        w: i32,
+        h: i32,
+    ) -> Result<(HDC, HBITMAP, HGDIOBJ), String> {
+        let dc = CreateCompatibleDC(HDC::default());
+        if dc.is_invalid() {
+            return Err("CreateCompatibleDC failed".into());
+        }
+        let bmi = BITMAPINFO {
+            bmiHeader: BITMAPINFOHEADER {
+                biSize: mem::size_of::<BITMAPINFOHEADER>() as u32,
+                biWidth: w,
+                biHeight: -h,
+                biPlanes: 1,
+                biBitCount: 32,
+                biCompression: BI_RGB.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut bits_ptr: *mut c_void = ptr::null_mut();
+        let bmp = CreateDIBSection(dc, &bmi, DIB_RGB_COLORS, &mut bits_ptr, HANDLE::default(), 0)
+            .map_err(|e| {
+                let _ = DeleteDC(dc);
+                format!("CreateDIBSection failed: {e}")
+            })?;
+        if bits_ptr.is_null() {
+            let _ = DeleteObject(bmp);
+            let _ = DeleteDC(dc);
+            return Err("CreateDIBSection returned null buffer".into());
+        }
+        ptr::copy_nonoverlapping(bgra.as_ptr(), bits_ptr as *mut u8, bgra.len());
+        let old = SelectObject(dc, bmp);
+        Ok((dc, bmp, old))
+    }
+
+    fn loword_i32(lp: LPARAM) -> i32 {
+        ((lp.0 as usize) & 0xFFFF) as u16 as i16 as i32
+    }
+
+    fn hiword_i32(lp: LPARAM) -> i32 {
+        (((lp.0 as usize) >> 16) & 0xFFFF) as u16 as i16 as i32
+    }
+
+    unsafe fn draw_pill(
+        hdc: HDC,
+        font: HFONT,
+        text: &str,
+        center_x: Option<i32>,
+        left_x: Option<i32>,
+        top_y: i32,
+        bg: COLORREF,
+        border: COLORREF,
+        fg: COLORREF,
+        scale: f64,
+    ) {
+        let old_font = SelectObject(hdc, font);
+        let _ = SetBkMode(hdc, TRANSPARENT);
+        let _ = SetTextColor(hdc, fg);
+
+        let mut wide: Vec<u16> = text.encode_utf16().collect();
+        let mut text_rc = RECT::default();
+        let _ = DrawTextW(
+            hdc,
+            &mut wide,
+            &mut text_rc,
+            DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX,
+        );
+
+        let pad_x = (10.0 * scale).round() as i32;
+        let pad_y = (4.0 * scale).round() as i32;
+        let pill_w = (text_rc.right - text_rc.left) + pad_x * 2;
+        let pill_h = (text_rc.bottom - text_rc.top) + pad_y * 2;
+
+        let x = match (center_x, left_x) {
+            (Some(cx), _) => cx - pill_w / 2,
+            (None, Some(lx)) => lx,
+            (None, None) => 0,
+        };
+
+        let brush = CreateSolidBrush(bg);
+        let pen = CreatePen(PS_SOLID, 1, border);
+        let old_brush = SelectObject(hdc, brush);
+        let old_pen = SelectObject(hdc, pen);
+        let radius = (10.0 * scale).round() as i32;
+        let _ = RoundRect(hdc, x, top_y, x + pill_w, top_y + pill_h, radius, radius);
+        let _ = SelectObject(hdc, old_pen);
+        let _ = SelectObject(hdc, old_brush);
+        let _ = DeleteObject(pen);
+        let _ = DeleteObject(brush);
+
+        let mut draw_rc = RECT {
+            left: x,
+            top: top_y,
+            right: x + pill_w,
+            bottom: top_y + pill_h,
+        };
+        let _ = DrawTextW(
+            hdc,
+            &mut wide,
+            &mut draw_rc,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+        );
+        let _ = SelectObject(hdc, old_font);
+    }
+
+    unsafe fn paint_snip(hwnd: HWND, st: &SnipState) {
+        let mut ps = PAINTSTRUCT::default();
+        let hdc = BeginPaint(hwnd, &mut ps);
+        if !hdc.is_invalid() {
+            let _ = BitBlt(
+                st.back_dc,
+                0,
+                0,
+                st.img_w,
+                st.img_h,
+                st.dim_dc,
+                0,
+                0,
+                SRCCOPY,
+            );
+
+            if st.dragging {
+                let (rx0, ry0, rx1, ry1) =
+                    normalized_rect(st.start_x, st.start_y, st.curr_x, st.curr_y);
+                let rw = rx1 - rx0;
+                let rh = ry1 - ry0;
+                if rw > 0 && rh > 0 {
+                    let _ = BitBlt(
+                        st.back_dc,
+                        rx0,
+                        ry0,
+                        rw,
+                        rh,
+                        st.bright_dc,
+                        rx0,
+                        ry0,
+                        SRCCOPY,
+                    );
+
+                    // 0x00F8BD38 is #38BDF8 (Tailwind sky-400) in Win32 COLORREF (0x00BBGGRR).
+                    let border_brush = CreateSolidBrush(COLORREF(0x00F8_BD38));
+                    let outer = RECT {
+                        left: rx0,
+                        top: ry0,
+                        right: rx1,
+                        bottom: ry1,
+                    };
+                    let _ = FrameRect(st.back_dc, &outer, border_brush);
+                    if rw > 2 && rh > 2 {
+                        let inner = RECT {
+                            left: rx0 + 1,
+                            top: ry0 + 1,
+                            right: rx1 - 1,
+                            bottom: ry1 - 1,
+                        };
+                        let _ = FrameRect(st.back_dc, &inner, border_brush);
+                    }
+                    let _ = DeleteObject(border_brush);
+
+                    let label = format!("{rw} \u{00D7} {rh} px");
+                    let badge_offset = (28.0 * st.scale).round() as i32;
+                    let badge_y = if ry0 >= badge_offset {
+                        ry0 - badge_offset
+                    } else {
+                        ry0 + (6.0 * st.scale).round() as i32
+                    };
+                    let badge_x = if rx0 >= 0 { rx0 } else { 0 };
+                    draw_pill(
+                        st.back_dc,
+                        st.font,
+                        &label,
+                        None,
+                        Some(badge_x),
+                        badge_y,
+                        COLORREF(0x0017_0602),
+                        COLORREF(0x00F8_BD38),
+                        COLORREF(0x00FD_D27D),
+                        st.scale,
+                    );
+                }
+            }
+
+            let hint_y = (16.0 * st.scale).round() as i32;
+            draw_pill(
+                st.back_dc,
+                st.font,
+                "Drag to snip \u{00B7} Esc or Right-click to cancel",
+                Some(st.img_w / 2),
+                None,
+                hint_y,
+                COLORREF(0x0017_0602),
+                COLORREF(0x0045_3528),
+                COLORREF(0x00F0_E8E2),
+                st.scale,
+            );
+
+            let _ = BitBlt(
+                hdc,
+                0,
+                0,
+                st.img_w,
+                st.img_h,
+                st.back_dc,
+                0,
+                0,
+                SRCCOPY,
+            );
+        }
+        let _ = EndPaint(hwnd, &ps);
+    }
+
+    unsafe extern "system" fn snip_wnd_proc(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut SnipState;
+        if ptr.is_null() {
+            return match msg {
+                WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+                WM_ERASEBKGND => LRESULT(1),
+                WM_CLOSE => {
+                    let _ = DestroyWindow(hwnd);
+                    LRESULT(0)
+                }
+                WM_DESTROY => {
+                    PostQuitMessage(0);
+                    LRESULT(0)
+                }
+                _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+            };
+        }
+
+        let st = &mut *ptr;
+        match msg {
+            WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
+            WM_ERASEBKGND => LRESULT(1),
+            WM_SETCURSOR => {
+                if let Ok(cur) = LoadCursorW(HINSTANCE::default(), IDC_CROSS) {
+                    let _ = SetCursor(cur);
+                }
+                LRESULT(1)
+            }
+            WM_DPICHANGED => {
+                // Keep exact physical monitor bounds and re-enforce capture exclusion across DPI messages.
+                let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+                LRESULT(0)
+            }
+            WM_LBUTTONDOWN => {
+                let (cx, cy) =
+                    clamp_drag_point(loword_i32(lparam), hiword_i32(lparam), st.img_w, st.img_h);
+                st.dragging = true;
+                st.start_x = cx;
+                st.start_y = cy;
+                st.curr_x = cx;
+                st.curr_y = cy;
+                let _ = SetCapture(hwnd);
+                let _ = InvalidateRect(hwnd, None, false);
+                LRESULT(0)
+            }
+            WM_MOUSEMOVE => {
+                if st.dragging {
+                    let (cx, cy) = clamp_drag_point(
+                        loword_i32(lparam),
+                        hiword_i32(lparam),
+                        st.img_w,
+                        st.img_h,
+                    );
+                    st.curr_x = cx;
+                    st.curr_y = cy;
+                    let _ = InvalidateRect(hwnd, None, false);
+                }
+                LRESULT(0)
+            }
+            WM_LBUTTONUP => {
+                if st.dragging {
+                    let (cx, cy) = clamp_drag_point(
+                        loword_i32(lparam),
+                        hiword_i32(lparam),
+                        st.img_w,
+                        st.img_h,
+                    );
+                    st.dragging = false;
+                    let _ = ReleaseCapture();
+                    let (rx0, ry0, rx1, ry1) = normalized_rect(st.start_x, st.start_y, cx, cy);
+                    let rw = rx1 - rx0;
+                    let rh = ry1 - ry0;
+                    if rw >= 5 && rh >= 5 {
+                        st.selected = Some((rx0, ry0, rw, rh));
+                        let _ = DestroyWindow(hwnd);
+                    } else {
+                        let _ = InvalidateRect(hwnd, None, false);
+                    }
+                }
+                LRESULT(0)
+            }
+            WM_RBUTTONDOWN | WM_RBUTTONUP => {
+                if st.dragging {
+                    st.dragging = false;
+                    let _ = ReleaseCapture();
+                }
+                let _ = DestroyWindow(hwnd);
+                LRESULT(0)
+            }
+            WM_CAPTURECHANGED => {
+                if st.dragging {
+                    st.dragging = false;
+                    let _ = InvalidateRect(hwnd, None, false);
+                }
+                LRESULT(0)
+            }
+            WM_PAINT => {
+                paint_snip(hwnd, st);
+                LRESULT(0)
+            }
+            WM_CLOSE => {
+                let _ = DestroyWindow(hwnd);
+                LRESULT(0)
+            }
+            WM_DESTROY => {
+                PostQuitMessage(0);
+                LRESULT(0)
+            }
+            _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+        }
+    }
+
+    pub fn cancel_active_snip() {
+        let raw = SNIP_HWND.load(Ordering::SeqCst);
+        if raw != 0 {
+            let hwnd = HWND(raw as *mut c_void);
+            unsafe {
+                let _ = PostMessageW(hwnd, WM_CLOSE, WPARAM(0), LPARAM(0));
+            }
+        }
+    }
+
+    pub fn open_snip_overlay(app: AppHandle, pending: PendingSnip) -> Result<(), String> {
+        cancel_active_snip();
+        for _ in 0..10 {
+            if SNIP_HWND.load(Ordering::SeqCst) == 0 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
+        std::thread::Builder::new()
+            .name("mark-snip".into())
+            .spawn(move || {
+                if let Err(err) = run_snip_loop(&app, pending) {
+                    let _ = app.emit("ai-error", err);
+                }
+            })
+            .map_err(|e| format!("failed to spawn snip thread: {e}"))?;
+
+        Ok(())
+    }
+
+    fn run_snip_loop(app: &AppHandle, pending: PendingSnip) -> Result<(), String> {
+        let img_w = pending.image.width() as i32;
+        let img_h = pending.image.height() as i32;
+        if img_w <= 0 || img_h <= 0 {
+            return Err("captured monitor image is empty".into());
+        }
+
+        let (bright_bgra, dim_bgra) = rgba_to_bgra_pair(pending.image.as_raw());
+        let scale = if pending.scale_factor.is_finite() && pending.scale_factor > 0.0 {
+            pending.scale_factor
+        } else {
+            1.0
+        };
+
+        let hinstance: HINSTANCE = unsafe {
+            GetModuleHandleW(PCWSTR::null())
+                .map_err(|e| format!("GetModuleHandleW failed: {e}"))?
+                .into()
+        };
+
+        let mut state_box = unsafe {
+            REGISTER_CLASS.call_once(|| {
+                let wc = WNDCLASSEXW {
+                    cbSize: mem::size_of::<WNDCLASSEXW>() as u32,
+                    style: CS_HREDRAW | CS_VREDRAW,
+                    lpfnWndProc: Some(snip_wnd_proc),
+                    hInstance: hinstance,
+                    hCursor: LoadCursorW(HINSTANCE::default(), IDC_CROSS).unwrap_or_default(),
+                    hbrBackground: HBRUSH::default(),
+                    lpszClassName: CLASS_NAME,
+                    ..Default::default()
+                };
+                let _ = RegisterClassExW(&wc);
+            });
+
+            let (dim_dc, dim_bmp, dim_old) = create_bgra_dib(&dim_bgra, img_w, img_h)?;
+            let (bright_dc, bright_bmp, bright_old) =
+                match create_bgra_dib(&bright_bgra, img_w, img_h) {
+                    Ok(res) => res,
+                    Err(e) => {
+                        let _ = SelectObject(dim_dc, dim_old);
+                        let _ = DeleteObject(dim_bmp);
+                        let _ = DeleteDC(dim_dc);
+                        return Err(e);
+                    }
+                };
+
+            let screen_dc = GetDC(HWND::default());
+            let back_dc = CreateCompatibleDC(screen_dc);
+            let back_bmp = CreateCompatibleBitmap(screen_dc, img_w, img_h);
+            let _ = ReleaseDC(HWND::default(), screen_dc);
+            if back_dc.is_invalid() || back_bmp.is_invalid() {
+                if !back_bmp.is_invalid() {
+                    let _ = DeleteObject(back_bmp);
+                }
+                if !back_dc.is_invalid() {
+                    let _ = DeleteDC(back_dc);
+                }
+                let _ = SelectObject(bright_dc, bright_old);
+                let _ = DeleteObject(bright_bmp);
+                let _ = DeleteDC(bright_dc);
+                let _ = SelectObject(dim_dc, dim_old);
+                let _ = DeleteObject(dim_bmp);
+                let _ = DeleteDC(dim_dc);
+                return Err("failed to create snip back buffer".into());
+            }
+            let back_old = SelectObject(back_dc, back_bmp);
+
+            let font_px = (13.0 * scale).round() as i32;
+            let font = CreateFontW(
+                -font_px,
+                0,
+                0,
+                0,
+                500,
+                0,
+                0,
+                0,
+                1,
+                0,
+                0,
+                5,
+                0,
+                w!("Segoe UI"),
+            );
+
+            Box::new(SnipState {
+                img_w,
+                img_h,
+                scale,
+                dim_dc,
+                dim_bmp,
+                dim_old,
+                bright_dc,
+                bright_bmp,
+                bright_old,
+                back_dc,
+                back_bmp,
+                back_old,
+                font,
+                dragging: false,
+                start_x: 0,
+                start_y: 0,
+                curr_x: 0,
+                curr_y: 0,
+                selected: None,
+            })
+        };
+
+        let hwnd = unsafe {
+            CreateWindowExW(
+                WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+                CLASS_NAME,
+                w!("Mark Snip"),
+                WS_POPUP,
+                pending.monitor_x,
+                pending.monitor_y,
+                img_w,
+                img_h,
+                HWND::default(),
+                HMENU::default(),
+                hinstance,
+                None,
+            )
+            .map_err(|e| format!("CreateWindowExW snip failed: {e}"))?
+        };
+
+        let raw_ptr = Box::into_raw(state_box);
+        let hwnd_raw = hwnd.0 as isize;
+        unsafe {
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, raw_ptr as isize);
+        }
+        SNIP_HWND.store(hwnd_raw, Ordering::SeqCst);
+        register_snip_escape(app);
+
+        unsafe {
+            let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+            let flags = SWP_FRAMECHANGED | SWP_NOACTIVATE;
+            let _ = SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                pending.monitor_x,
+                pending.monitor_y,
+                img_w,
+                img_h,
+                flags,
+            );
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            let _ = SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                pending.monitor_x,
+                pending.monitor_y,
+                img_w,
+                img_h,
+                flags,
+            );
+            let _ = SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE);
+
+            let mut msg = MSG::default();
+            while GetMessageW(&mut msg, HWND::default(), 0, 0).0 > 0 {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            state_box = Box::from_raw(raw_ptr);
+        }
+
+        if SNIP_HWND
+            .compare_exchange(hwnd_raw, 0, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+        {
+            unregister_snip_escape(app);
+        }
+
+        let selected = state_box.selected.take();
+        drop(state_box);
+
+        if let Some((x, y, w, h)) = selected {
+            let b64 = capture::crop_pending_snip_to_base64(
+                &pending,
+                x as f64,
+                y as f64,
+                w as f64,
+                h as f64,
+                Some(1.0),
+            )?;
+            ai::start_stateless_stream(app.clone(), b64);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+mod win {
+    use super::*;
+
+    pub fn cancel_active_snip() {}
+
+    pub fn open_snip_overlay(_app: AppHandle, _pending: PendingSnip) -> Result<(), String> {
+        Err("native region snip is only supported on Windows".into())
+    }
+}
+
+pub use win::{cancel_active_snip, open_snip_overlay};
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clamp_and_normalize_handle_negative_and_reverse_drags() {
+        assert_eq!(clamp_drag_point(-40, 1200, 1920, 1080), (0, 1080));
+        assert_eq!(clamp_drag_point(2500, -10, 1920, 1080), (1920, 0));
+        assert_eq!(normalized_rect(400, 300, 100, 50), (100, 50, 400, 300));
+    }
+
+    #[test]
+    fn rgba_to_bgra_pair_swaps_channels_and_dims() {
+        let rgba = [200u8, 100, 40, 128];
+        let (bright, dim) = rgba_to_bgra_pair(&rgba);
+        assert_eq!(bright, vec![40, 100, 200, 255]);
+        assert!(dim[0] < bright[0] && dim[1] < bright[1] && dim[2] < bright[2]);
+        assert_eq!(dim[3], 255);
+    }
+}

@@ -2,6 +2,6 @@
   "$schema": "../../gen/schemas/desktop-schema.json",
   "identifier": "dev-mcp-bridge",
   "description": "Debug-only MCP bridge capability for live dev testing",
-  "windows": ["main", "snip"],
+  "windows": ["main"],
   "permissions": ["mcp-bridge:default"]
 }

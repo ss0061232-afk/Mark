@@ -59,29 +59,6 @@ mod win {
         apply_capture_exclusion(window)
     }
 
-    pub fn apply_snip_stealth(window: &WebviewWindow) -> Result<(), String> {
-        let _ = window.set_skip_taskbar(true);
-        let hwnd = extract_hwnd(window)?;
-        unsafe {
-            let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-            let cleared = (WS_EX_APPWINDOW.0 | WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0) as isize;
-            let enforced = (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0) as isize;
-            let next = (ex | enforced) & !cleared;
-            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next);
-            let _ = SetWindowPos(
-                hwnd,
-                HWND_TOPMOST,
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED | SWP_NOACTIVATE,
-            );
-        }
-
-        apply_capture_exclusion(window)
-    }
-
     pub fn hide_window(window: &WebviewWindow) -> Result<(), String> {
         let hwnd = extract_hwnd(window)?;
         unsafe {
@@ -119,42 +96,6 @@ mod win {
         // DWM can reset WDA_EXCLUDEFROMCAPTURE across hide/show transitions, so re-apply immediately.
         apply_mode(window, interactive)
     }
-
-    pub fn position_snip_window_physical(
-        window: &WebviewWindow,
-        x: i32,
-        y: i32,
-        width: u32,
-        height: u32,
-    ) -> Result<(), String> {
-        let hwnd = extract_hwnd(window)?;
-        apply_snip_stealth(window)?;
-        unsafe {
-            let flags = SWP_FRAMECHANGED | SWP_NOACTIVATE;
-            let _ = SetWindowPos(
-                hwnd,
-                HWND_TOPMOST,
-                x,
-                y,
-                width as i32,
-                height as i32,
-                flags,
-            );
-            // Second pass overrides tao's WM_DPICHANGED suggested_rect resize across mixed-DPI monitors.
-            let _ = SetWindowPos(
-                hwnd,
-                HWND_TOPMOST,
-                x,
-                y,
-                width as i32,
-                height as i32,
-                flags,
-            );
-            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-        }
-        // Re-apply immediately after show so DWM never exposes the snip overlay to capture.
-        apply_snip_stealth(window)
-    }
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -164,11 +105,6 @@ mod win {
     pub fn apply_mode(window: &WebviewWindow, interactive: bool) -> Result<(), String> {
         let _ = window.set_skip_taskbar(true);
         let _ = window.set_ignore_cursor_events(!interactive);
-        Ok(())
-    }
-
-    pub fn apply_snip_stealth(window: &WebviewWindow) -> Result<(), String> {
-        let _ = window.set_skip_taskbar(true);
         Ok(())
     }
 
@@ -185,20 +121,6 @@ mod win {
         let _ = window.show();
         apply_mode(window, interactive)
     }
-
-    pub fn position_snip_window_physical(
-        window: &WebviewWindow,
-        _x: i32,
-        _y: i32,
-        _width: u32,
-        _height: u32,
-    ) -> Result<(), String> {
-        let _ = window.show();
-        Ok(())
-    }
 }
 
-pub use win::{
-    apply_mode, apply_snip_stealth, focus_window, hide_window, position_snip_window_physical,
-    show_window_no_activate,
-};
+pub use win::{apply_mode, focus_window, hide_window, show_window_no_activate};

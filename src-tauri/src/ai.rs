@@ -3,7 +3,7 @@ use crate::{stealth, AppState};
 use futures_util::StreamExt;
 use serde_json::{json, Value};
 use std::sync::atomic::Ordering;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -241,6 +241,8 @@ async fn stream_request(
     let mut parser = SseByteParser::default();
     let mut stream = resp.bytes_stream();
     let state = app.state::<AppState>();
+    let mut full_md = String::new();
+    let mut last_render = Instant::now() - Duration::from_millis(100);
 
     while let Some(chunk_res) = stream.next().await {
         if state.stream_gen.load(Ordering::SeqCst) != my_gen {
@@ -253,9 +255,18 @@ async fn stream_request(
             }
             match ev {
                 SseEvent::Chunk(text) => {
-                    let _ = app.emit("ai-chunk", text);
+                    full_md.push_str(&text);
+                    if last_render.elapsed() >= Duration::from_millis(40) {
+                        let _ = app.emit("ai-html", crate::markdown::render_markdown_to_html(&full_md));
+                        last_render = Instant::now();
+                    }
                 }
-                SseEvent::Done => return Ok(()),
+                SseEvent::Done => {
+                    if !full_md.is_empty() && state.stream_gen.load(Ordering::SeqCst) == my_gen {
+                        let _ = app.emit("ai-html", crate::markdown::render_markdown_to_html(&full_md));
+                    }
+                    return Ok(());
+                }
                 SseEvent::Error(msg) => return Err(msg),
             }
         }
@@ -267,11 +278,15 @@ async fn stream_request(
         }
         match ev {
             SseEvent::Chunk(text) => {
-                let _ = app.emit("ai-chunk", text);
+                full_md.push_str(&text);
             }
-            SseEvent::Done => return Ok(()),
+            SseEvent::Done => break,
             SseEvent::Error(msg) => return Err(msg),
         }
+    }
+
+    if !full_md.is_empty() && state.stream_gen.load(Ordering::SeqCst) == my_gen {
+        let _ = app.emit("ai-html", crate::markdown::render_markdown_to_html(&full_md));
     }
 
     Ok(())
