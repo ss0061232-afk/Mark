@@ -1,0 +1,13 @@
+node_modules/
+dist/
+src-tauri/target/
+settings.json
+settings.json.tmp
+*.exe
+*.msi
+*.nsis
+.env*
+.agent/
+*.log
+Thumbs.db
+.DS_Store

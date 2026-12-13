@@ -1,0 +1,30 @@
+[package]
+name = "mark"
+version = "0.1.0"
+description = "Portable Windows stealth AI overlay"
+authors = ["Mark"]
+edition = "2021"
+
+[lib]
+name = "mark_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-global-shortcut = "2"
+# Cargo cannot gate [dependencies] on cfg(debug_assertions); src/lib.rs gates registration with #[cfg(debug_assertions)] so release builds compile zero bridge code.
+tauri-plugin-mcp-bridge = "0.13"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+futures-util = "0.3"
+reqwest = { version = "0.12", features = ["json", "stream"] }
+xcap = "0.8"
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
+base64 = "0.22"
+keyring = { version = "3", features = ["windows-native"] }
+raw-window-handle = "0.6"
+windows = { version = "0.58", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
