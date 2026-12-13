@@ -1,0 +1,60 @@
+# Mark — Agent Handoff Guide
+
+Portable Windows stealth AI visual overlay (`C:\Mark`). Single-binary Tauri v2 + native Win32 Rust app with static embedded UI (zero Node, npm, TypeScript, or Vite).
+
+## Architecture
+
+- **Entry & App State**: [src-tauri/src/main.rs](src-tauri/src/main.rs) -> [src-tauri/src/lib.rs](src-tauri/src/lib.rs)
+  - `AppState`: `settings` (`Mutex<Settings>`), `interactive` (`AtomicBool`, starts `false` = Stealth), `active_stream` (`AbortHandle`), `stream_gen` (`AtomicU64`), `snip_escape_registered` (`AtomicBool`).
+  - Global hotkeys (`Ctrl+Alt+S` full capture, `Ctrl+Alt+A` region snip, `Ctrl+Alt+H` show/hide, `Ctrl+Alt+I` stealth/interactive mode, `Ctrl+Alt+Up/Down` scroll, `Ctrl+Alt+X` cancel/clear) + tray icon (`Show / Hide`, `Toggle Stealth / Interactive`, `Quit`).
+  - IPC commands: `load_settings`, `save_settings`, `get_api_key`, `save_api_key`, `cancel_stream`, `toggle_interactive_mode`.
+  - Events emitted to `"main"`: `ai-start`, `ai-html`, `ai-done`, `ai-error`, `mode-changed`, `scroll-overlay`.
+- **Win32 Stealth Window**: [src-tauri/src/stealth.rs](src-tauri/src/stealth.rs)
+  - Manages `"main"` via direct Win32 calls (`GWL_EXSTYLE`, `ShowWindow(SW_HIDE / SW_SHOWNOACTIVATE)`, `SetForegroundWindow`, `SetWindowDisplayAffinity(..., 0x11)` = `WDA_EXCLUDEFROMCAPTURE`).
+  - Stealth mode sets `WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT` and clears `WS_EX_APPWINDOW`.
+- **Native Win32 Region Snip**: [src-tauri/src/snip.rs](src-tauri/src/snip.rs)
+  - Spawns a dedicated OS thread (`mark-snip`) running a raw Win32 GDI `WS_POPUP` overlay (`MarkNativeSnipOverlay`) with `WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE` and `WDA_EXCLUDEFROMCAPTURE`.
+  - Pre-renders bright + dimmed 32bpp DIBs (`rgba_to_bgra_pair`), uses `SW_SHOWNOACTIVATE`, ignores `WM_DPICHANGED` resize, registers temporary global `Escape` while active, and cancels on `Esc` or right-click.
+- **Multi-Monitor Capture & Crop**: [src-tauri/src/capture.rs](src-tauri/src/capture.rs)
+  - Active monitor lookup via `Monitor::from_point` with `i64` `point_in_rect` fallback (safe for negative coordinates on secondary monitors left/above primary).
+  - Crops via `clamp_crop_rect` (finite guards + rect intersection, no underflow), resizes max width to `1600`px, encodes JPEG (`quality = 85`) -> base64 in RAM.
+- **Stateless AI Streaming & SSE**: [src-tauri/src/ai.rs](src-tauri/src/ai.rs)
+  - Sends single-turn OpenAI-compatible `POST {base_url}/chat/completions` (`stream: true`) with system prompt + user `[text, image_url]` (no history retained).
+  - Adds `"reasoning_effort"` (`low` / `medium` / `high`) only when not `"default"`.
+  - `SseByteParser` buffers raw bytes until `\n` to preserve split multi-byte UTF-8 sequences; throttles `markdown::render_markdown_to_html` emits (`ai-html`) every `40 ms` plus final emit.
+- **Rust Markdown & Syntax Highlighting**: [src-tauri/src/markdown.rs](src-tauri/src/markdown.rs)
+  - `pulldown-cmark` 0.13 (`ENABLE_TABLES | ENABLE_STRIKETHROUGH | ENABLE_TASKLISTS | ENABLE_MATH`) + `syntect` 5 (`base16-ocean.dark`).
+  - Converts `\(...\)` / `\[...\]` outside code spans/fences to `$...$` / `$$...$$`, emits `<span class="math-inline" data-tex="...">` / `<div class="math-display" data-tex="...">`, escapes raw HTML (`Event::Text`), and strips unsafe link schemes (`javascript:` -> `#`).
+- **Settings & Secrets**: [src-tauri/src/settings.rs](src-tauri/src/settings.rs)
+  - Portable `settings.json` next to the running `.exe` (atomic `.tmp` write + rename). Defaults: `https://coarena.ai/api/v1`, model `deepseek-v4-1-flash-1017`, `reasoningEffort: "default"`, `opacity: 0.82` (`0.40..=0.95`).
+  - API key stored only in Windows Credential Manager via `keyring` (`service: "mark-ai-overlay"`, `user: "coarena-api-key"`).
+- **Static Embedded UI**: [ui/index.html](ui/index.html), [ui/style.css](ui/style.css), [ui/app.js](ui/app.js), [ui/vendor/katex/](ui/vendor/katex/)
+  - Bundled directly via `tauri` `custom-protocol` (`frontendDist: "../ui"` in [src-tauri/tauri.conf.json](src-tauri/tauri.conf.json)). Uses `window.__TAURI__.core.invoke` / `event.listen` and offline KaTeX (`katex.min.js`, `katex.min.css`, 20 `.woff2` fonts).
+- **Capabilities & Release Gating**: [src-tauri/build.rs](src-tauri/build.rs), [src-tauri/capabilities/default.json](src-tauri/capabilities/default.json), [src-tauri/capabilities/dev/mcp-bridge.json](src-tauri/capabilities/dev/mcp-bridge.json)
+  - Release profile resolves only `./capabilities/*.json`; debug includes `capabilities/dev/mcp-bridge.json` (`tauri-plugin-mcp-bridge` on port `9223`).
+
+## Commands (PowerShell)
+
+Ensure `$env:USERPROFILE\.cargo\bin` is in `PATH`:
+
+```powershell
+# Type/compile check (expect 0 errors, 0 warnings)
+cargo check --manifest-path C:\Mark\src-tauri\Cargo.toml
+
+# Unit tests (capture, ai, markdown, snip, settings, hotkeys)
+cargo test --manifest-path C:\Mark\src-tauri\Cargo.toml
+
+# Run debug build with tauri-plugin-mcp-bridge (port 9223)
+cargo run --manifest-path C:\Mark\src-tauri\Cargo.toml
+
+# Build standalone release .exe and update C:\Mark\Mark.exe
+cargo build --release --manifest-path C:\Mark\src-tauri\Cargo.toml
+Copy-Item -Force C:\Mark\src-tauri\target\release\mark.exe C:\Mark\Mark.exe
+```
+
+## Non-Negotiable Invariants
+
+1. **Do NOT use Tauri's `.set_ignore_cursor_events()`, `.hide()`, `.show()`, or `.set_focus()` on Windows `"main"`** — `tao` asynchronously overwrites `GWL_EXSTYLE` (stripping `WS_EX_TOOLWINDOW` and `WS_EX_NOACTIVATE`) and calls `SW_SHOW` (stealing focus). Always go through `stealth.rs`.
+2. **Re-apply stealth & `WDA_EXCLUDEFROMCAPTURE` around every show/DPI transition** — `"main"` starts `"visible": false`, applies `0x11` + styles before `SW_SHOWNOACTIVATE` and immediately after, and re-applies on `WindowEvent::ScaleFactorChanged`.
+3. **Keep `tauri-plugin-mcp-bridge` debug-only** — must stay under `#[cfg(debug_assertions)]` in `lib.rs` and inside `capabilities/dev/`; release `Mark.exe` must contain zero `mcp-bridge` code or ACLs.
+4. **Never persist screenshots or API keys to disk** — captures live strictly in RAM; API key lives only in Windows Credential Manager; `settings.json`, `*.exe`, and `src-tauri/target/` are `.gitignore`d.
