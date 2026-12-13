@@ -7,7 +7,8 @@ use std::path::{Path, PathBuf};
 pub const KEYRING_SERVICE: &str = "mark-ai-overlay";
 pub const KEYRING_USER: &str = "coarena-api-key";
 pub const DEFAULT_BASE_URL: &str = "https://coarena.ai/api/v1";
-pub const DEFAULT_MODEL: &str = "gpt-4o";
+pub const DEFAULT_MODEL: &str = "deepseek-v4-1-flash-1017";
+pub const DEFAULT_REASONING_EFFORT: &str = "default";
 pub const DEFAULT_SYSTEM_PROMPT: &str = "You are a concise, accurate visual assistant. Analyze the screenshot and provide a direct, well-structured Markdown answer with KaTeX math and fenced code blocks where appropriate.";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -41,6 +42,7 @@ impl Default for HotkeyConfig {
 pub struct Settings {
     pub base_url: String,
     pub model: String,
+    pub reasoning_effort: String,
     pub system_prompt: String,
     pub opacity: f64,
     pub hotkeys: HotkeyConfig,
@@ -51,10 +53,20 @@ impl Default for Settings {
         Self {
             base_url: DEFAULT_BASE_URL.into(),
             model: DEFAULT_MODEL.into(),
+            reasoning_effort: DEFAULT_REASONING_EFFORT.into(),
             system_prompt: DEFAULT_SYSTEM_PROMPT.into(),
             opacity: 0.82,
             hotkeys: HotkeyConfig::default(),
         }
+    }
+}
+
+pub fn normalize_reasoning_effort(value: &str) -> String {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "low" => "low".into(),
+        "medium" => "medium".into(),
+        "high" => "high".into(),
+        _ => DEFAULT_REASONING_EFFORT.into(),
     }
 }
 
@@ -79,12 +91,14 @@ pub fn load_from_path(path: &Path) -> Settings {
     };
     let mut parsed: Settings = serde_json::from_str(&raw).unwrap_or_default();
     parsed.opacity = clamp_opacity(parsed.opacity);
+    parsed.reasoning_effort = normalize_reasoning_effort(&parsed.reasoning_effort);
     parsed
 }
 
 pub fn save_to_path(path: &Path, settings: &Settings) -> Result<Settings, String> {
     let mut normalized = settings.clone();
     normalized.opacity = clamp_opacity(normalized.opacity);
+    normalized.reasoning_effort = normalize_reasoning_effort(&normalized.reasoning_effort);
     normalized.base_url = normalized.base_url.trim().trim_end_matches('/').to_string();
     if normalized.base_url.is_empty() {
         normalized.base_url = DEFAULT_BASE_URL.into();
@@ -183,7 +197,8 @@ mod tests {
 
         let input = Settings {
             base_url: "https://coarena.ai/api/v1/".into(),
-            model: "claude-3-7-sonnet".into(),
+            model: "deepseek-v4-1-flash-1017".into(),
+            reasoning_effort: "HIGH".into(),
             system_prompt: "Short".into(),
             opacity: 0.1,
             hotkeys: HotkeyConfig::default(),
@@ -191,6 +206,7 @@ mod tests {
         let saved = save_to_path(&path, &input).unwrap();
         assert_eq!(saved.opacity, 0.40);
         assert_eq!(saved.base_url, "https://coarena.ai/api/v1");
+        assert_eq!(saved.reasoning_effort, "high");
         assert!(!dir.join("settings.json.tmp").exists());
 
         let loaded = load_from_path(&path);
@@ -200,11 +216,13 @@ mod tests {
             &path,
             &Settings {
                 opacity: 1.5,
+                reasoning_effort: "invalid".into(),
                 ..saved
             },
         )
         .unwrap();
         assert_eq!(high.opacity, 0.95);
+        assert_eq!(high.reasoning_effort, "default");
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -217,6 +235,8 @@ mod tests {
         let loaded = load_from_path(&path);
         assert_eq!(loaded.opacity, 0.65);
         assert_eq!(loaded.base_url, DEFAULT_BASE_URL);
+        assert_eq!(loaded.model, "deepseek-v4-1-flash-1017");
+        assert_eq!(loaded.reasoning_effort, "default");
         assert_eq!(loaded.hotkeys.capture_full, "Ctrl+Alt+S");
         let _ = fs::remove_dir_all(&dir);
     }

@@ -13,11 +13,12 @@ import {
   onScrollOverlay,
   toggleInteractiveMode,
 } from "./ipc";
-import type { OverlayMode, Settings } from "./types";
+import { DEFAULT_BASE_URL, DEFAULT_MODEL, type OverlayMode, type Settings } from "./types";
 
 const FALLBACK_SETTINGS: Settings = {
-  baseUrl: "https://coarena.ai/api/v1",
-  model: "gpt-4o",
+  baseUrl: DEFAULT_BASE_URL,
+  model: DEFAULT_MODEL,
+  reasoningEffort: "default",
   systemPrompt: "",
   opacity: 0.82,
   hotkeys: {

@@ -171,6 +171,42 @@ pub fn start_stateless_stream(app: AppHandle, base64_jpeg: String) {
     };
 }
 
+pub fn build_chat_payload(settings: &Settings, base64_jpeg: &str) -> Value {
+    let mut payload = json!({
+        "model": settings.model,
+        "stream": true,
+        "messages": [
+            {
+                "role": "system",
+                "content": settings.system_prompt
+            },
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "text",
+                        "text": "Analyze this screenshot."
+                    },
+                    {
+                        "type": "image_url",
+                        "image_url": {
+                            "url": format!("data:image/jpeg;base64,{base64_jpeg}")
+                        }
+                    }
+                ]
+            }
+        ]
+    });
+
+    let effort = crate::settings::normalize_reasoning_effort(&settings.reasoning_effort);
+    if effort != crate::settings::DEFAULT_REASONING_EFFORT {
+        if let Some(obj) = payload.as_object_mut() {
+            obj.insert("reasoning_effort".into(), json!(effort));
+        }
+    }
+    payload
+}
+
 async fn stream_request(
     app: &AppHandle,
     my_gen: u64,
@@ -185,27 +221,7 @@ async fn stream_request(
         .map_err(|e| format!("HTTP client init failed: {e}"))?;
 
     let url = format!("{}/chat/completions", settings.base_url.trim_end_matches('/'));
-    let payload = json!({
-        "model": settings.model,
-        "stream": true,
-        "messages": [
-            {
-                "role": "system",
-                "content": settings.system_prompt
-            },
-            {
-                "role": "user",
-                "content": [
-                    {
-                        "type": "image_url",
-                        "image_url": {
-                            "url": format!("data:image/jpeg;base64,{base64_jpeg}")
-                        }
-                    }
-                ]
-            }
-        ]
-    });
+    let payload = build_chat_payload(settings, &base64_jpeg);
 
     let resp = client
         .post(&url)
@@ -291,5 +307,29 @@ mod tests {
         let mut parser = SseByteParser::default();
         let events = parser.push(b"data: {\"error\":{\"message\":\"quota exceeded\"}}\n");
         assert_eq!(events, vec![SseEvent::Error("quota exceeded".into())]);
+    }
+
+    #[test]
+    fn payload_includes_reasoning_effort_only_when_explicit() {
+        let def = Settings::default();
+        let p_def = build_chat_payload(&def, "abc");
+        assert_eq!(p_def["model"], "deepseek-v4-1-flash-1017");
+        assert!(p_def.get("reasoning_effort").is_none());
+
+        for effort in ["low", "medium", "high"] {
+            let s = Settings {
+                reasoning_effort: effort.into(),
+                ..Settings::default()
+            };
+            let p = build_chat_payload(&s, "abc");
+            assert_eq!(p["reasoning_effort"], effort);
+        }
+
+        let invalid = Settings {
+            reasoning_effort: "invalid".into(),
+            ..Settings::default()
+        };
+        let p_inv = build_chat_payload(&invalid, "abc");
+        assert!(p_inv.get("reasoning_effort").is_none());
     }
 }

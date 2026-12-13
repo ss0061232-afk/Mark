@@ -1,7 +1,7 @@
 import { Eye, EyeOff } from "lucide-react";
 import { useEffect, useState, type FormEvent } from "react";
 import { getApiKey, saveApiKey, saveSettings } from "../ipc";
-import { DEFAULT_BASE_URL, type HotkeyConfig, type Settings } from "../types";
+import { DEFAULT_BASE_URL, DEFAULT_MODEL, type HotkeyConfig, type ReasoningEffort, type Settings } from "../types";
 
 interface SettingsPanelProps {
   settings: Settings;
@@ -94,10 +94,16 @@ export function SettingsPanel({
           </label>
           <button
             type="button"
-            onClick={() => setDraft((d) => ({ ...d, baseUrl: DEFAULT_BASE_URL }))}
+            onClick={() =>
+              setDraft((d) => ({
+                ...d,
+                baseUrl: DEFAULT_BASE_URL,
+                model: DEFAULT_MODEL,
+              }))
+            }
             className="text-[11px] text-sky-400 hover:text-sky-300 cursor-pointer"
           >
-            Use Coarena preset
+            Use Coarena DeepSeek preset
           </button>
         </div>
         <input
@@ -120,6 +126,31 @@ export function SettingsPanel({
           onChange={(e) => setDraft((d) => ({ ...d, model: e.target.value }))}
           className="w-full rounded-md border border-white/15 bg-slate-950/75 px-2.5 py-1.5 text-slate-100"
         />
+      </div>
+
+      <div>
+        <label
+          htmlFor="reasoning-effort"
+          className="mb-1 block font-medium text-slate-300"
+        >
+          Reasoning Effort
+        </label>
+        <select
+          id="reasoning-effort"
+          value={draft.reasoningEffort}
+          onChange={(e) =>
+            setDraft((d) => ({
+              ...d,
+              reasoningEffort: e.target.value as ReasoningEffort,
+            }))
+          }
+          className="w-full rounded-md border border-white/15 bg-slate-950/75 px-2.5 py-1.5 text-slate-100"
+        >
+          <option value="default">Default (server/model default)</option>
+          <option value="low">Low</option>
+          <option value="medium">Medium</option>
+          <option value="high">High</option>
+        </select>
       </div>
 
       <div>
