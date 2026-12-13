@@ -20,6 +20,7 @@ pub struct AppState {
     pub active_stream: Mutex<Option<AbortHandle>>,
     pub stream_gen: AtomicU64,
     pub pending_snip: Mutex<Option<PendingSnip>>,
+    pub snip_escape_registered: AtomicBool,
 }
 
 pub fn normalize_shortcut(raw: &str) -> String {
@@ -42,13 +43,59 @@ fn parse_shortcut(raw: &str, label: &str) -> Result<Shortcut, String> {
         .map_err(|e| format!("invalid shortcut for {label} ('{raw}'): {e}"))
 }
 
+fn register_snip_escape(app: &AppHandle) {
+    let Ok(esc) = Shortcut::from_str("Escape") else {
+        return;
+    };
+    let gs = app.global_shortcut();
+    if gs.is_registered(esc) {
+        return;
+    }
+    if gs
+        .on_shortcut(esc, |app, _, event| {
+            if event.state == ShortcutState::Pressed {
+                cancel_snip_inner(app);
+            }
+        })
+        .is_ok()
+    {
+        app.state::<AppState>()
+            .snip_escape_registered
+            .store(true, Ordering::SeqCst);
+    }
+}
+
+fn unregister_snip_escape(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    if !state.snip_escape_registered.swap(false, Ordering::SeqCst) {
+        return;
+    }
+    if let Ok(esc) = Shortcut::from_str("Escape") {
+        let _ = app.global_shortcut().unregister(esc);
+    }
+}
+
+fn cancel_snip_inner(app: &AppHandle) {
+    if let Ok(mut guard) = app.state::<AppState>().pending_snip.lock() {
+        *guard = None;
+    }
+    unregister_snip_escape(app);
+    let _ = app.emit("snip-reset", ());
+    let app_hide = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(win) = app_hide.get_webview_window("snip") {
+            let _ = stealth::hide_window(&win);
+        }
+    });
+}
+
 fn toggle_main_visibility(app: &AppHandle) {
     let state = app.state::<AppState>();
     let Some(main_win) = app.get_webview_window("main") else {
         return;
     };
     if main_win.is_visible().unwrap_or(false) {
-        let _ = main_win.hide();
+        let _ = stealth::hide_window(&main_win);
     } else {
         let interactive = state.interactive.load(Ordering::SeqCst);
         let _ = stealth::show_window_no_activate(&main_win, interactive);
@@ -64,7 +111,7 @@ fn toggle_mode_inner(app: &AppHandle) -> Result<String, String> {
     if let Some(main_win) = app.get_webview_window("main") {
         stealth::apply_mode(&main_win, next)?;
         if next {
-            let _ = main_win.set_focus();
+            let _ = stealth::focus_window(&main_win);
         }
     }
     let label = if next { "interactive" } else { "stealth" }.to_string();
@@ -119,6 +166,7 @@ fn trigger_region_snip(app: &AppHandle) {
                 .skip_taskbar(true)
                 .resizable(false)
                 .shadow(false)
+                .focused(false)
                 .visible(false)
                 .build()
                 {
@@ -130,8 +178,17 @@ fn trigger_region_snip(app: &AppHandle) {
                 },
             };
 
-            if let Err(err) = stealth::position_snip_window_physical(&win, mx, my, mw, mh) {
-                let _ = app_for_main.emit("ai-error", err);
+            match stealth::position_snip_window_physical(&win, mx, my, mw, mh) {
+                Ok(()) => {
+                    let _ = app_for_main.emit("snip-reset", ());
+                    register_snip_escape(&app_for_main);
+                }
+                Err(err) => {
+                    if let Ok(mut guard) = app_for_main.state::<AppState>().pending_snip.lock() {
+                        *guard = None;
+                    }
+                    let _ = app_for_main.emit("ai-error", err);
+                }
             }
         });
     });
@@ -149,6 +206,9 @@ fn register_shortcuts(app: &AppHandle, hotkeys: &HotkeyConfig) -> Result<(), Str
     let gs = app.global_shortcut();
     gs.unregister_all()
         .map_err(|e| format!("unregister_all shortcuts failed: {e}"))?;
+    app.state::<AppState>()
+        .snip_escape_registered
+        .store(false, Ordering::SeqCst);
 
     gs.on_shortcut(s_full, |app, _, event| {
         if event.state == ShortcutState::Pressed {
@@ -194,6 +254,7 @@ fn register_shortcuts(app: &AppHandle, hotkeys: &HotkeyConfig) -> Result<(), Str
 
     gs.on_shortcut(s_cancel, |app, _, event| {
         if event.state == ShortcutState::Pressed {
+            cancel_snip_inner(app);
             ai::cancel_active_stream(app, true);
         }
     })
@@ -260,13 +321,16 @@ fn submit_snip_region(
     width: f64,
     height: f64,
 ) -> Result<(), String> {
+    unregister_snip_escape(&app);
     let win_scale = app
         .get_webview_window("snip")
-        .and_then(|w| {
-            let scale = w.scale_factor().ok();
-            let _ = w.hide();
-            scale
-        });
+        .and_then(|w| w.scale_factor().ok());
+    let app_hide = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(w) = app_hide.get_webview_window("snip") {
+            let _ = stealth::hide_window(&w);
+        }
+    });
 
     let pending = state
         .pending_snip
@@ -281,13 +345,8 @@ fn submit_snip_region(
 }
 
 #[tauri::command]
-fn cancel_snip(app: AppHandle, state: tauri::State<'_, AppState>) -> Result<(), String> {
-    if let Ok(mut guard) = state.pending_snip.lock() {
-        *guard = None;
-    }
-    if let Some(win) = app.get_webview_window("snip") {
-        let _ = win.hide();
-    }
+fn cancel_snip(app: AppHandle) -> Result<(), String> {
+    cancel_snip_inner(&app);
     Ok(())
 }
 
@@ -308,6 +367,7 @@ pub fn run() {
             active_stream: Mutex::new(None),
             stream_gen: AtomicU64::new(0),
             pending_snip: Mutex::new(None),
+            snip_escape_registered: AtomicBool::new(false),
         })
         .plugin(tauri_plugin_global_shortcut::Builder::new().build());
 
@@ -315,12 +375,28 @@ pub fn run() {
     let builder = builder.plugin(tauri_plugin_mcp_bridge::init());
 
     builder
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::ScaleFactorChanged { .. } = event {
+                let app = window.app_handle().clone();
+                let label = window.label().to_string();
+                let _ = app.clone().run_on_main_thread(move || {
+                    if let Some(win) = app.get_webview_window(&label) {
+                        if label == "main" {
+                            let interactive =
+                                app.state::<AppState>().interactive.load(Ordering::SeqCst);
+                            let _ = stealth::apply_mode(&win, interactive);
+                        } else if label == "snip" {
+                            let _ = stealth::apply_snip_stealth(&win);
+                        }
+                    }
+                });
+            }
+        })
         .setup(move |app| {
             let handle = app.handle();
 
             if let Some(main_win) = app.get_webview_window("main") {
-                stealth::apply_taskbar_exclusion(&main_win)?;
-                stealth::apply_mode(&main_win, false)?;
+                stealth::show_window_no_activate(&main_win, false)?;
             }
 
             let show_hide =

@@ -34,8 +34,18 @@ fn get_cursor_pos() -> Result<(i32, i32), String> {
     Ok((0, 0))
 }
 
+pub fn point_in_rect(px: i32, py: i32, rx: i32, ry: i32, rw: u32, rh: u32) -> bool {
+    let (px, py) = (px as i64, py as i64);
+    let (rx, ry, rw, rh) = (rx as i64, ry as i64, rw as i64, rh as i64);
+    rw > 0 && rh > 0 && px >= rx && px < rx + rw && py >= ry && py < ry + rh
+}
+
 fn find_active_monitor() -> Result<Monitor, String> {
     let (cx, cy) = get_cursor_pos()?;
+    if let Ok(monitor) = Monitor::from_point(cx, cy) {
+        return Ok(monitor);
+    }
+
     let monitors = Monitor::all().map_err(|e| format!("Monitor::all failed: {e}"))?;
     if monitors.is_empty() {
         return Err("no monitors detected".into());
@@ -44,9 +54,9 @@ fn find_active_monitor() -> Result<Monitor, String> {
     for m in &monitors {
         let mx = m.x().map_err(|e| format!("monitor.x failed: {e}"))?;
         let my = m.y().map_err(|e| format!("monitor.y failed: {e}"))?;
-        let mw = m.width().map_err(|e| format!("monitor.width failed: {e}"))? as i32;
-        let mh = m.height().map_err(|e| format!("monitor.height failed: {e}"))? as i32;
-        if cx >= mx && cx < mx + mw && cy >= my && cy < my + mh {
+        let mw = m.width().map_err(|e| format!("monitor.width failed: {e}"))?;
+        let mh = m.height().map_err(|e| format!("monitor.height failed: {e}"))?;
+        if point_in_rect(cx, cy, mx, my, mw, mh) {
             return Ok(m.clone());
         }
     }
@@ -76,7 +86,11 @@ pub fn capture_active_monitor_raw() -> Result<PendingSnip, String> {
         monitor_y: my,
         monitor_width: mw,
         monitor_height: mh,
-        scale_factor: if scale > 0.0 { scale } else { 1.0 },
+        scale_factor: if scale.is_finite() && scale > 0.0 {
+            scale
+        } else {
+            1.0
+        },
     })
 }
 
@@ -89,21 +103,30 @@ pub fn clamp_crop_rect(
     img_w: u32,
     img_h: u32,
 ) -> Option<(u32, u32, u32, u32)> {
-    if img_w == 0 || img_h == 0 || w < MIN_SNIP_PX || h < MIN_SNIP_PX {
+    if img_w == 0
+        || img_h == 0
+        || !x.is_finite()
+        || !y.is_finite()
+        || !w.is_finite()
+        || !h.is_finite()
+        || !scale.is_finite()
+        || w < MIN_SNIP_PX
+        || h < MIN_SNIP_PX
+    {
         return None;
     }
     let eff_scale = if scale > 0.0 { scale } else { 1.0 };
-    let max_x = img_w.saturating_sub(1);
-    let max_y = img_h.saturating_sub(1);
+    let x0 = (x * eff_scale).round().clamp(0.0, img_w as f64) as u32;
+    let y0 = (y * eff_scale).round().clamp(0.0, img_h as f64) as u32;
+    let x1 = ((x + w) * eff_scale).round().clamp(0.0, img_w as f64) as u32;
+    let y1 = ((y + h) * eff_scale).round().clamp(0.0, img_h as f64) as u32;
 
-    let sx = (x * eff_scale).round().clamp(0.0, max_x as f64) as u32;
-    let sy = (y * eff_scale).round().clamp(0.0, max_y as f64) as u32;
-    let sw = (w * eff_scale).round().max(1.0) as u32;
-    let sh = (h * eff_scale).round().max(1.0) as u32;
-
-    let clamped_w = sw.min(img_w - sx).max(1);
-    let clamped_h = sh.min(img_h - sy).max(1);
-    Some((sx, sy, clamped_w, clamped_h))
+    let cw = x1.saturating_sub(x0);
+    let ch = y1.saturating_sub(y0);
+    if cw == 0 || ch == 0 {
+        return None;
+    }
+    Some((x0, y0, cw, ch))
 }
 
 pub fn encode_rgba_to_jpeg_base64(img: RgbaImage) -> Result<String, String> {
@@ -139,7 +162,9 @@ pub fn crop_pending_snip_to_base64(
     height: f64,
     window_scale: Option<f64>,
 ) -> Result<String, String> {
-    let scale = window_scale.filter(|s| *s > 0.0).unwrap_or(pending.scale_factor);
+    let scale = window_scale
+        .filter(|s| s.is_finite() && *s > 0.0)
+        .unwrap_or(pending.scale_factor);
     let (cx, cy, cw, ch) = clamp_crop_rect(
         x,
         y,
@@ -172,8 +197,36 @@ mod tests {
 
         assert_eq!(
             clamp_crop_rect(-20.0, 900.0, 500.0, 300.0, 1.0, 1000, 1000),
-            Some((0, 900, 500, 100))
+            Some((0, 900, 480, 100))
         );
+
+        assert_eq!(
+            clamp_crop_rect(80.0, 160.0, 400.0, 200.0, 1.25, 1920, 1080),
+            Some((100, 200, 500, 250))
+        );
+
+        // Edge drags reaching past right/bottom bounds clamp cleanly without underflow.
+        assert_eq!(
+            clamp_crop_rect(950.0, 950.0, 200.0, 200.0, 1.0, 1000, 1000),
+            Some((950, 950, 50, 50))
+        );
+
+        // Completely off-screen or non-finite inputs return None instead of 1px garbage.
+        assert_eq!(clamp_crop_rect(1200.0, 100.0, 100.0, 100.0, 1.0, 1000, 1000), None);
+        assert_eq!(clamp_crop_rect(-200.0, 100.0, 100.0, 100.0, 1.0, 1000, 1000), None);
+        assert_eq!(clamp_crop_rect(100.0, -200.0, 100.0, 100.0, 1.0, 1000, 1000), None);
+        assert_eq!(clamp_crop_rect(100.0, 1200.0, 100.0, 100.0, 1.0, 1000, 1000), None);
+        assert_eq!(clamp_crop_rect(f64::NAN, 10.0, 50.0, 50.0, 1.0, 1000, 1000), None);
+        assert_eq!(clamp_crop_rect(10.0, 10.0, 50.0, 50.0, f64::INFINITY, 1000, 1000), None);
+    }
+
+    #[test]
+    fn point_in_rect_handles_negative_and_exact_edges() {
+        assert!(point_in_rect(-1920, -1080, -1920, -1080, 1920, 1080));
+        assert!(point_in_rect(-1, -1, -1920, -1080, 1920, 1080));
+        assert!(!point_in_rect(0, -1, -1920, -1080, 1920, 1080));
+        assert!(!point_in_rect(-1, 0, -1920, -1080, 1920, 1080));
+        assert!(!point_in_rect(0, 0, -1920, -1080, 1920, 1080));
     }
 
     #[test]

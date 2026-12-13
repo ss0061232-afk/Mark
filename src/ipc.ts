@@ -34,3 +34,5 @@ export const onScrollOverlay = (
   cb: (dir: ScrollDirection) => void,
 ): Promise<UnlistenFn> =>
   listen<ScrollDirection>("scroll-overlay", (e) => cb(e.payload));
+export const onSnipReset = (cb: () => void): Promise<UnlistenFn> =>
+  listen("snip-reset", () => cb());

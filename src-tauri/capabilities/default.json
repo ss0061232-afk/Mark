@@ -9,7 +9,6 @@
     "core:window:allow-close",
     "core:window:allow-hide",
     "core:window:allow-show",
-    "core:window:allow-set-focus",
-    "mcp-bridge:default"
+    "core:window:allow-set-focus"
   ]
 }

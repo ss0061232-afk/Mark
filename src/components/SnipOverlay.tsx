@@ -1,5 +1,5 @@
 import { useEffect, useState, type MouseEvent, type PointerEvent } from "react";
-import { cancelSnip, submitSnipRegion } from "../ipc";
+import { cancelSnip, onSnipReset, submitSnipRegion } from "../ipc";
 
 interface DragState {
   startX: number;
@@ -8,55 +8,88 @@ interface DragState {
   currY: number;
 }
 
+function clampPoint(e: PointerEvent<HTMLDivElement>) {
+  return {
+    x: Math.min(Math.max(e.clientX, 0), window.innerWidth),
+    y: Math.min(Math.max(e.clientY, 0), window.innerHeight),
+  };
+}
+
 export function SnipOverlay() {
   const [drag, setDrag] = useState<DragState | null>(null);
 
+  function cancel() {
+    setDrag(null);
+    void cancelSnip().catch(() => {});
+  }
+
   useEffect(() => {
+    let cancelled = false;
+    let unlisten: (() => void) | undefined;
+
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
-        void cancelSnip();
+        setDrag(null);
+        void cancelSnip().catch(() => {});
       }
     };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    onSnipReset(() => setDrag(null))
+      .then((u) => {
+        if (cancelled) {
+          u();
+        } else {
+          unlisten = u;
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+      window.removeEventListener("keydown", onKey);
+      unlisten?.();
+    };
   }, []);
 
   function onPointerDown(e: PointerEvent<HTMLDivElement>) {
     if (e.button === 2) {
-      void cancelSnip();
+      cancel();
       return;
     }
     if (e.button !== 0) return;
+    const pt = clampPoint(e);
     e.currentTarget.setPointerCapture(e.pointerId);
     setDrag({
-      startX: e.clientX,
-      startY: e.clientY,
-      currX: e.clientX,
-      currY: e.clientY,
+      startX: pt.x,
+      startY: pt.y,
+      currX: pt.x,
+      currY: pt.y,
     });
   }
 
   function onPointerMove(e: PointerEvent<HTMLDivElement>) {
     if (!drag) return;
-    setDrag((d) => (d ? { ...d, currX: e.clientX, currY: e.clientY } : null));
+    const pt = clampPoint(e);
+    setDrag((d) => (d ? { ...d, currX: pt.x, currY: pt.y } : null));
   }
 
   function onPointerUp(e: PointerEvent<HTMLDivElement>) {
     if (!drag) return;
-    const x = Math.min(drag.startX, e.clientX);
-    const y = Math.min(drag.startY, e.clientY);
-    const width = Math.abs(e.clientX - drag.startX);
-    const height = Math.abs(e.clientY - drag.startY);
+    const pt = clampPoint(e);
+    const x = Math.min(drag.startX, pt.x);
+    const y = Math.min(drag.startY, pt.y);
+    const width = Math.abs(pt.x - drag.startX);
+    const height = Math.abs(pt.y - drag.startY);
     setDrag(null);
     if (width < 5 || height < 5) {
       return;
     }
-    void submitSnipRegion(x, y, width, height);
+    void submitSnipRegion(x, y, width, height).catch(() => {});
   }
 
   function onContextMenu(e: MouseEvent<HTMLDivElement>) {
     e.preventDefault();
-    void cancelSnip();
+    cancel();
   }
 
   const rect = drag
@@ -77,6 +110,7 @@ export function SnipOverlay() {
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
+      onPointerCancel={() => setDrag(null)}
       onContextMenu={onContextMenu}
       className="fixed inset-0 select-none cursor-crosshair bg-black/25"
     >

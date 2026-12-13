@@ -6,10 +6,11 @@ mod win {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use windows::Win32::Foundation::HWND;
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetWindowLongPtrW, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-        GWL_EXSTYLE, HWND_TOPMOST, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
-        SWP_NOZORDER, SW_SHOWNOACTIVATE, WINDOW_DISPLAY_AFFINITY, WS_EX_APPWINDOW,
-        WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
+        GetWindowLongPtrW, IsWindowVisible, SetForegroundWindow, SetWindowDisplayAffinity,
+        SetWindowLongPtrW, SetWindowPos, ShowWindow, GWL_EXSTYLE, HWND_TOPMOST, SWP_FRAMECHANGED,
+        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOWNOACTIVATE,
+        WINDOW_DISPLAY_AFFINITY, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+        WS_EX_TOOLWINDOW, WS_EX_TRANSPARENT,
     };
 
     const WDA_EXCLUDEFROMCAPTURE: WINDOW_DISPLAY_AFFINITY = WINDOW_DISPLAY_AFFINITY(0x0000_0011);
@@ -30,37 +31,14 @@ mod win {
             .map_err(|e| format!("SetWindowDisplayAffinity failed: {e}"))
     }
 
-    pub fn apply_taskbar_exclusion(window: &WebviewWindow) -> Result<(), String> {
-        let _ = window.set_skip_taskbar(true);
-        let hwnd = extract_hwnd(window)?;
-        unsafe {
-            let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-            let next = (ex | WS_EX_TOOLWINDOW.0 as isize) & !(WS_EX_APPWINDOW.0 as isize);
-            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next);
-            let _ = SetWindowPos(
-                hwnd,
-                HWND::default(),
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED | SWP_NOACTIVATE,
-            );
-        }
-        Ok(())
-    }
-
     pub fn apply_mode(window: &WebviewWindow, interactive: bool) -> Result<(), String> {
-        window
-            .set_ignore_cursor_events(!interactive)
-            .map_err(|e| format!("set_ignore_cursor_events failed: {e}"))?;
-
         let _ = window.set_skip_taskbar(true);
         let hwnd = extract_hwnd(window)?;
         unsafe {
             let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
             let base = (ex | WS_EX_TOOLWINDOW.0 as isize) & !(WS_EX_APPWINDOW.0 as isize);
-            let stealth_bits = (WS_EX_TRANSPARENT.0 | WS_EX_NOACTIVATE.0) as isize;
+            let stealth_bits =
+                (WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0 | WS_EX_NOACTIVATE.0) as isize;
             let next = if interactive {
                 base & !stealth_bits
             } else {
@@ -81,7 +59,50 @@ mod win {
         apply_capture_exclusion(window)
     }
 
+    pub fn apply_snip_stealth(window: &WebviewWindow) -> Result<(), String> {
+        let _ = window.set_skip_taskbar(true);
+        let hwnd = extract_hwnd(window)?;
+        unsafe {
+            let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+            let cleared = (WS_EX_APPWINDOW.0 | WS_EX_LAYERED.0 | WS_EX_TRANSPARENT.0) as isize;
+            let enforced = (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0) as isize;
+            let next = (ex | enforced) & !cleared;
+            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next);
+            let _ = SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_FRAMECHANGED | SWP_NOACTIVATE,
+            );
+        }
+
+        apply_capture_exclusion(window)
+    }
+
+    pub fn hide_window(window: &WebviewWindow) -> Result<(), String> {
+        let hwnd = extract_hwnd(window)?;
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_HIDE);
+        }
+        Ok(())
+    }
+
+    pub fn focus_window(window: &WebviewWindow) -> Result<(), String> {
+        let hwnd = extract_hwnd(window)?;
+        unsafe {
+            if IsWindowVisible(hwnd).as_bool() {
+                let _ = SetForegroundWindow(hwnd);
+            }
+        }
+        Ok(())
+    }
+
     pub fn show_window_no_activate(window: &WebviewWindow, interactive: bool) -> Result<(), String> {
+        // Apply stealth bits and WDA_EXCLUDEFROMCAPTURE before showing so zero unmasked frames appear.
+        apply_mode(window, interactive)?;
         let hwnd = extract_hwnd(window)?;
         unsafe {
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
@@ -107,9 +128,9 @@ mod win {
         height: u32,
     ) -> Result<(), String> {
         let hwnd = extract_hwnd(window)?;
-        apply_taskbar_exclusion(window)?;
-        apply_capture_exclusion(window)?;
+        apply_snip_stealth(window)?;
         unsafe {
+            let flags = SWP_FRAMECHANGED | SWP_NOACTIVATE;
             let _ = SetWindowPos(
                 hwnd,
                 HWND_TOPMOST,
@@ -117,15 +138,22 @@ mod win {
                 y,
                 width as i32,
                 height as i32,
-                SWP_FRAMECHANGED,
+                flags,
             );
+            // Second pass overrides tao's WM_DPICHANGED suggested_rect resize across mixed-DPI monitors.
+            let _ = SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                x,
+                y,
+                width as i32,
+                height as i32,
+                flags,
+            );
+            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         }
-        window
-            .show()
-            .map_err(|e| format!("snip show failed: {e}"))?;
-        let _ = window.set_focus();
-        // Re-apply immediately after show() so DWM never exposes the snip overlay to capture.
-        apply_capture_exclusion(window)
+        // Re-apply immediately after show so DWM never exposes the snip overlay to capture.
+        apply_snip_stealth(window)
     }
 }
 
@@ -133,17 +161,23 @@ mod win {
 mod win {
     use super::WebviewWindow;
 
-    pub fn apply_capture_exclusion(_window: &WebviewWindow) -> Result<(), String> {
+    pub fn apply_mode(window: &WebviewWindow, interactive: bool) -> Result<(), String> {
+        let _ = window.set_skip_taskbar(true);
+        let _ = window.set_ignore_cursor_events(!interactive);
         Ok(())
     }
 
-    pub fn apply_taskbar_exclusion(window: &WebviewWindow) -> Result<(), String> {
+    pub fn apply_snip_stealth(window: &WebviewWindow) -> Result<(), String> {
         let _ = window.set_skip_taskbar(true);
         Ok(())
     }
 
-    pub fn apply_mode(window: &WebviewWindow, interactive: bool) -> Result<(), String> {
-        let _ = window.set_ignore_cursor_events(!interactive);
+    pub fn hide_window(window: &WebviewWindow) -> Result<(), String> {
+        window.hide().map_err(|e| format!("hide failed: {e}"))
+    }
+
+    pub fn focus_window(window: &WebviewWindow) -> Result<(), String> {
+        let _ = window.set_focus();
         Ok(())
     }
 
@@ -165,5 +199,6 @@ mod win {
 }
 
 pub use win::{
-    apply_mode, apply_taskbar_exclusion, position_snip_window_physical, show_window_no_activate,
+    apply_mode, apply_snip_stealth, focus_window, hide_window, position_snip_window_physical,
+    show_window_no_activate,
 };

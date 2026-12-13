@@ -62,12 +62,14 @@ fn parse_sse_line(raw: &[u8]) -> Option<SseEvent> {
         return Some(SseEvent::Done);
     }
     let val: Value = serde_json::from_str(data).ok()?;
-    if let Some(err_msg) = val
-        .get("error")
-        .and_then(|e| e.get("message").or(Some(e)))
-        .and_then(|m| m.as_str())
-    {
-        return Some(SseEvent::Error(err_msg.to_string()));
+    if let Some(err) = val.get("error").filter(|e| !e.is_null()) {
+        let err_msg = err
+            .get("message")
+            .and_then(|m| m.as_str())
+            .or_else(|| err.as_str())
+            .map(str::to_string)
+            .unwrap_or_else(|| err.to_string());
+        return Some(SseEvent::Error(err_msg));
     }
     let delta = val
         .get("choices")
@@ -105,12 +107,18 @@ pub fn start_stateless_stream(app: AppHandle, base64_jpeg: String) {
         }
     }
 
-    if let Some(main_win) = app.get_webview_window("main") {
-        if !main_win.is_visible().unwrap_or(true) {
-            let interactive = state.interactive.load(Ordering::SeqCst);
-            let _ = stealth::show_window_no_activate(&main_win, interactive);
+    let app_show = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(main_win) = app_show.get_webview_window("main") {
+            if !main_win.is_visible().unwrap_or(true) {
+                let interactive = app_show
+                    .state::<AppState>()
+                    .interactive
+                    .load(Ordering::SeqCst);
+                let _ = stealth::show_window_no_activate(&main_win, interactive);
+            }
         }
-    }
+    });
 
     let _ = app.emit("ai-start", ());
 
