@@ -236,13 +236,48 @@ fn save_settings(
 }
 
 #[tauri::command]
-fn get_api_key() -> Result<String, String> {
-    settings::get_api_key_keyring()
+fn get_api_key(
+    state: tauri::State<'_, AppState>,
+    provider: Option<String>,
+) -> Result<String, String> {
+    let target = provider.unwrap_or_else(|| {
+        state
+            .settings
+            .lock()
+            .map(|s| s.provider.clone())
+            .unwrap_or_else(|_| settings::DEFAULT_PROVIDER.into())
+    });
+    settings::get_api_key_for_provider(&target)
 }
 
 #[tauri::command]
-fn save_api_key(key: String) -> Result<(), String> {
-    settings::save_api_key_keyring(&key)
+fn save_api_key(
+    state: tauri::State<'_, AppState>,
+    key: String,
+    provider: Option<String>,
+) -> Result<(), String> {
+    let target = provider.unwrap_or_else(|| {
+        state
+            .settings
+            .lock()
+            .map(|s| s.provider.clone())
+            .unwrap_or_else(|_| settings::DEFAULT_PROVIDER.into())
+    });
+    settings::save_api_key_for_provider(&target, &key)
+}
+
+#[tauri::command]
+async fn fetch_provider_models(
+    base_url: String,
+    provider: String,
+    api_key: Option<String>,
+) -> Result<ai::ProviderModelsInfo, String> {
+    let valid_url = validate_external_url(&base_url)?.to_string();
+    let resolved_key = match api_key {
+        Some(k) if !k.trim().is_empty() => k,
+        _ => settings::get_api_key_for_provider(&provider).unwrap_or_default(),
+    };
+    ai::fetch_provider_models(&valid_url, &resolved_key).await
 }
 
 #[tauri::command]
@@ -254,6 +289,39 @@ fn cancel_stream(app: AppHandle) {
 #[tauri::command]
 fn toggle_interactive_mode(app: AppHandle) -> Result<String, String> {
     toggle_mode_inner(&app)
+}
+
+pub fn validate_external_url(raw: &str) -> Result<&str, String> {
+    let trimmed = raw.trim();
+    if !(trimmed.starts_with("https://") || trimmed.starts_with("http://")) {
+        return Err("only http:// and https:// URLs are allowed".into());
+    }
+    if trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("URL contains invalid characters".into());
+    }
+    let after_scheme = trimmed.split_once("://").map(|(_, rest)| rest).unwrap_or("");
+    if after_scheme.is_empty() || after_scheme.starts_with('/') {
+        return Err("URL missing host".into());
+    }
+    Ok(trimmed)
+}
+
+#[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    let valid = validate_external_url(&url)?;
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("explorer.exe")
+            .arg(valid)
+            .spawn()
+            .map_err(|e| format!("open URL failed: {e}"))?;
+        Ok(())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = valid;
+        Err("external URL opening is only supported on Windows".into())
+    }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -274,7 +342,7 @@ pub fn run() {
     #[cfg(debug_assertions)]
     let builder = builder.plugin(tauri_plugin_mcp_bridge::init());
 
-    builder
+    let builder = builder
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::ScaleFactorChanged { .. } = event {
                 let app = window.app_handle().clone();
@@ -346,10 +414,21 @@ pub fn run() {
             save_settings,
             get_api_key,
             save_api_key,
+            fetch_provider_models,
             cancel_stream,
             toggle_interactive_mode,
-        ])
-        .run(tauri::generate_context!())
+            open_external_url,
+        ]);
+
+    #[allow(unused_mut)]
+    let mut context = tauri::generate_context!();
+    #[cfg(debug_assertions)]
+    {
+        context.config_mut().app.security.csp = None;
+    }
+
+    builder
+        .run(context)
         .expect("error while running tauri application");
 }
 
@@ -371,5 +450,23 @@ mod tests {
         ] {
             parse_shortcut(key, name).unwrap();
         }
+    }
+
+    #[test]
+    fn external_url_validation_allows_only_http_https() {
+        assert_eq!(
+            validate_external_url(" https://example.com/path?a=1 ").unwrap(),
+            "https://example.com/path?a=1"
+        );
+        assert_eq!(
+            validate_external_url("http://localhost:8080").unwrap(),
+            "http://localhost:8080"
+        );
+        assert!(validate_external_url("javascript:alert(1)").is_err());
+        assert!(validate_external_url("file:///C:/Windows/System32").is_err());
+        assert!(validate_external_url("https://example.com/bad space").is_err());
+        assert!(validate_external_url("https://example.com/\nline").is_err());
+        assert!(validate_external_url("https://").is_err());
+        assert!(validate_external_url("https:///only-path").is_err());
     }
 }

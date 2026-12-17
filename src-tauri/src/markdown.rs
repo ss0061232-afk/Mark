@@ -146,7 +146,7 @@ pub fn normalize_latex_delimiters(input: &str) -> String {
     out
 }
 
-fn highlight_code_block(lang: &str, code: &str) -> String {
+fn highlight_code_block(lang: &str, code: &str, block_idx: usize) -> String {
     let ss = syntax_set();
     let token = lang.trim();
     let mapped = match token.to_ascii_lowercase().as_str() {
@@ -177,8 +177,22 @@ fn highlight_code_block(lang: &str, code: &str) -> String {
         }
     }
 
+    let code_id = format!("code-{block_idx}");
+    let clean_lang = escape_html(token);
+    let (pre_label, btn_label) = if clean_lang.is_empty() {
+        (
+            format!("Code block {block_idx}"),
+            format!("Copy code block {block_idx}"),
+        )
+    } else {
+        (
+            format!("{clean_lang} code block {block_idx}"),
+            format!("Copy {clean_lang} code block {block_idx}"),
+        )
+    };
+
     format!(
-        r#"<div class="code-block"><div class="code-actions"><span class="copy-status" role="status"></span><button type="button" class="copy-btn" aria-label="Copy code">Copy</button></div><pre class="overlay-scroll"><code>{highlighted}</code></pre></div>"#
+        r#"<div class="code-block"><div class="code-actions"><span class="copy-status" role="status"></span><button type="button" class="copy-btn" command="--copy" commandfor="{code_id}" aria-label="{btn_label}">Copy</button></div><pre class="overlay-scroll" tabindex="0" role="region" aria-label="{pre_label}"><code id="{code_id}">{highlighted}</code></pre></div>"#
     )
 }
 
@@ -194,6 +208,7 @@ pub fn render_markdown_to_html(input: &str) -> String {
     let mut in_code_block = false;
     let mut code_lang = String::new();
     let mut code_buf = String::new();
+    let mut code_block_idx: usize = 0;
 
     for ev in parser {
         if in_code_block {
@@ -203,7 +218,10 @@ pub fn render_markdown_to_html(input: &str) -> String {
                 Event::SoftBreak | Event::HardBreak => code_buf.push('\n'),
                 Event::End(TagEnd::CodeBlock) => {
                     in_code_block = false;
-                    events.push(Event::Html(highlight_code_block(&code_lang, &code_buf).into()));
+                    code_block_idx += 1;
+                    events.push(Event::Html(
+                        highlight_code_block(&code_lang, &code_buf, code_block_idx).into(),
+                    ));
                     code_lang.clear();
                     code_buf.clear();
                 }
@@ -231,6 +249,16 @@ pub fn render_markdown_to_html(input: &str) -> String {
                     title,
                     id,
                 }));
+            }
+            Event::Start(Tag::Table(align)) => {
+                events.push(Event::Html(
+                    r#"<div class="table-wrap overlay-scroll" tabindex="0" role="region" aria-label="Table">"#.into(),
+                ));
+                events.push(Event::Start(Tag::Table(align)));
+            }
+            Event::End(TagEnd::Table) => {
+                events.push(Event::End(TagEnd::Table));
+                events.push(Event::Html("</div>".into()));
             }
             Event::InlineMath(tex) => {
                 let escaped = escape_html(&tex);
@@ -261,11 +289,17 @@ pub fn render_markdown_to_html(input: &str) -> String {
     }
 
     if in_code_block {
-        events.push(Event::Html(highlight_code_block(&code_lang, &code_buf).into()));
+        code_block_idx += 1;
+        events.push(Event::Html(
+            highlight_code_block(&code_lang, &code_buf, code_block_idx).into(),
+        ));
     }
 
     let mut html_out = String::with_capacity(input.len() * 2);
     push_html(&mut html_out, events.into_iter());
+    html_out = html_out
+        .replace("<th>", r#"<th scope="col">"#)
+        .replace("<th style=\"", r#"<th scope="col" style=""#);
     html_out
 }
 
@@ -305,9 +339,16 @@ mod tests {
         let html = render_markdown_to_html(md);
         assert!(html.contains(r#"class="code-block""#));
         assert!(html.contains(r#"class="copy-btn""#));
+        assert!(html.contains(r#"command="--copy""#));
+        assert!(html.contains(r#"commandfor="code-1""#));
+        assert!(html.contains(r#"<code id="code-1">"#));
+        assert!(html.contains(r#"tabindex="0""#));
+        assert!(html.contains(r#"role="region""#));
         assert!(html.contains(r#"style="color:"#));
+        assert!(html.contains(r#"class="table-wrap overlay-scroll""#));
         assert!(html.contains("<table>"));
         assert!(html.contains("<thead>"));
+        assert!(html.contains(r#"<th scope="col">"#));
         assert!(html.contains("<tbody>"));
     }
 }

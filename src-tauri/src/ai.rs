@@ -1,4 +1,4 @@
-use crate::settings::{get_api_key_keyring, Settings};
+use crate::settings::{get_api_key_for_provider, provider_display_name, Settings};
 use crate::{stealth, AppState};
 use futures_util::StreamExt;
 use serde_json::{json, Value};
@@ -128,12 +128,15 @@ pub fn start_stateless_stream(app: AppHandle, base64_jpeg: String) {
         .map(|s| s.clone())
         .unwrap_or_default();
 
-    let api_key = match get_api_key_keyring() {
+    let api_key = match get_api_key_for_provider(&settings.provider) {
         Ok(k) if !k.trim().is_empty() => k,
         Ok(_) => {
             let _ = app.emit(
                 "ai-error",
-                "API key missing. Press Ctrl+Alt+I and open Settings to save your Coarena API key.",
+                format!(
+                    "API key missing for {}. Press Ctrl+Alt+I and open Settings to save your API key.",
+                    provider_display_name(&settings.provider)
+                ),
             );
             return;
         }
@@ -207,6 +210,201 @@ pub fn build_chat_payload(settings: &Settings, base64_jpeg: &str) -> Value {
     payload
 }
 
+pub fn format_http_error(
+    status: u16,
+    retry_after: Option<&str>,
+    maintenance_header: Option<&str>,
+    body: &str,
+) -> String {
+    let trimmed = body.trim();
+    let parsed: Option<Value> = serde_json::from_str(trimmed).ok();
+    let is_maintenance = maintenance_header
+        .map(|v| !v.trim().is_empty())
+        .unwrap_or(false)
+        || parsed
+            .as_ref()
+            .and_then(|v| v.get("error"))
+            .and_then(|e| e.as_str())
+            == Some("maintenance_mode");
+
+    let msg = parsed
+        .as_ref()
+        .and_then(|v| {
+            v.get("error")
+                .and_then(|e| e.get("message"))
+                .and_then(|m| m.as_str())
+                .or_else(|| v.get("message").and_then(|m| m.as_str()))
+                .or_else(|| v.get("error").and_then(|e| e.as_str()))
+        })
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| trimmed.chars().take(600).collect());
+
+    let retry = retry_after
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|r| format!(" (Retry-After: {r}s)"))
+        .unwrap_or_default();
+
+    if is_maintenance {
+        format!(
+            "HTTP {status} (CoArena API maintenance): {msg}. CoArena's /api/v1 gateway is still gated at CloudFront even if the website loads{retry}. Try again later or switch Base URL/provider in Settings."
+        )
+    } else {
+        format!("HTTP {status}: {msg}{retry}")
+    }
+}
+
+#[derive(Debug, Clone, serde::Serialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderModelsInfo {
+    pub models: Vec<String>,
+    pub model_efforts: std::collections::HashMap<String, Vec<String>>,
+}
+
+pub fn format_reqwest_error(err: &reqwest::Error) -> String {
+    use std::error::Error as _;
+    let mut msg = format!("request failed: {err}");
+    let mut cur = err.source();
+    while let Some(src) = cur {
+        msg.push_str(&format!(" — {src}"));
+        cur = src.source();
+    }
+    msg
+}
+
+fn push_unique_str(out: &mut Vec<String>, val: String) {
+    if !out.contains(&val) {
+        out.push(val);
+    }
+}
+
+fn collect_efforts_from_value(v: &Value, out: &mut Vec<String>) {
+    let arr = v.as_array().or_else(|| {
+        ["enum", "values", "options"]
+            .iter()
+            .find_map(|k| v.get(*k).and_then(|sub| sub.as_array()))
+    });
+    let Some(items) = arr else {
+        return;
+    };
+    for item in items {
+        if let Some(raw) = item.as_str() {
+            let norm = crate::settings::normalize_reasoning_effort(raw);
+            if norm != crate::settings::DEFAULT_REASONING_EFFORT {
+                push_unique_str(out, norm);
+            }
+        }
+    }
+}
+
+pub fn parse_models_response(val: &Value) -> ProviderModelsInfo {
+    let mut info = ProviderModelsInfo::default();
+    let Some(items) = val
+        .get("data")
+        .and_then(|d| d.as_array())
+        .or_else(|| val.as_array())
+    else {
+        return info;
+    };
+
+    const EFFORT_KEYS: &[&str] = &[
+        "supported_reasoning_efforts",
+        "reasoning_efforts",
+        "reasoning_effort_levels",
+        "supported_efforts",
+        "efforts",
+        "thinking_efforts",
+        "effort_levels",
+        "reasoning_effort",
+    ];
+
+    for item in items {
+        let Some(id) = item
+            .get("id")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let id_str = id.to_string();
+        push_unique_str(&mut info.models, id_str.clone());
+
+        let mut efforts = Vec::new();
+        let containers = [
+            Some(item),
+            item.get("capabilities"),
+            item.get("reasoning"),
+            item.get("parameters"),
+            item.get("metadata"),
+        ];
+        for container in containers.into_iter().flatten() {
+            for key in EFFORT_KEYS {
+                if let Some(field) = container.get(*key) {
+                    collect_efforts_from_value(field, &mut efforts);
+                }
+            }
+        }
+
+        if !efforts.is_empty() {
+            info.model_efforts.insert(id_str, efforts);
+        }
+    }
+
+    info
+}
+
+pub async fn fetch_provider_models(
+    base_url: &str,
+    api_key: &str,
+) -> Result<ProviderModelsInfo, String> {
+    let client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(8))
+        .read_timeout(Duration::from_secs(12))
+        .build()
+        .map_err(|e| format!("HTTP client init failed: {e}"))?;
+
+    let url = format!("{}/models", base_url.trim_end_matches('/'));
+    let mut req = client.get(&url);
+    if !api_key.trim().is_empty() {
+        req = req.bearer_auth(api_key.trim());
+    }
+
+    let resp = req
+        .send()
+        .await
+        .map_err(|e| format_reqwest_error(&e))?;
+
+    let status = resp.status();
+    if !status.is_success() {
+        let retry_after = resp
+            .headers()
+            .get("retry-after")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        let maintenance_header = resp
+            .headers()
+            .get("x-coarena-maintenance")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        let body = resp.text().await.unwrap_or_default();
+        return Err(format_http_error(
+            status.as_u16(),
+            retry_after.as_deref(),
+            maintenance_header.as_deref(),
+            &body,
+        ));
+    }
+
+    let val: Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("invalid JSON from /models: {e}"))?;
+    Ok(parse_models_response(&val))
+}
+
 async fn stream_request(
     app: &AppHandle,
     my_gen: u64,
@@ -229,13 +427,27 @@ async fn stream_request(
         .json(&payload)
         .send()
         .await
-        .map_err(|e| format!("request failed: {e}"))?;
+        .map_err(|e| format_reqwest_error(&e))?;
 
     let status = resp.status();
     if !status.is_success() {
+        let retry_after = resp
+            .headers()
+            .get("retry-after")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        let maintenance_header = resp
+            .headers()
+            .get("x-coarena-maintenance")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
         let body = resp.text().await.unwrap_or_default();
-        let snippet: String = body.chars().take(600).collect();
-        return Err(format!("HTTP {}: {}", status.as_u16(), snippet.trim()));
+        return Err(format_http_error(
+            status.as_u16(),
+            retry_after.as_deref(),
+            maintenance_header.as_deref(),
+            &body,
+        ));
     }
 
     let mut parser = SseByteParser::default();
@@ -328,10 +540,10 @@ mod tests {
     fn payload_includes_reasoning_effort_only_when_explicit() {
         let def = Settings::default();
         let p_def = build_chat_payload(&def, "abc");
-        assert_eq!(p_def["model"], "deepseek-v4-1-flash-1017");
+        assert_eq!(p_def["model"], "deepseek-v4.1-flash-1214");
         assert!(p_def.get("reasoning_effort").is_none());
 
-        for effort in ["low", "medium", "high"] {
+        for effort in ["none", "minimal", "low", "medium", "high", "xhigh", "max"] {
             let s = Settings {
                 reasoning_effort: effort.into(),
                 ..Settings::default()
@@ -346,5 +558,80 @@ mod tests {
         };
         let p_inv = build_chat_payload(&invalid, "abc");
         assert!(p_inv.get("reasoning_effort").is_none());
+    }
+
+    #[test]
+    fn parses_models_and_efforts_from_gateway_payload() {
+        let sample = json!({
+            "data": [
+                {
+                    "id": "deepseek-v4.1-flash-1214-uncensored",
+                    "capabilities": {
+                        "reasoning_efforts": ["none", "low", "medium", "high", "xhigh", "unknown"]
+                    }
+                },
+                {
+                    "id": "model-top",
+                    "supported_efforts": ["low", "high", "max"]
+                },
+                {
+                    "id": "model-enum",
+                    "parameters": {
+                        "reasoning_effort": { "enum": ["minimal", "high"] }
+                    }
+                }
+            ]
+        });
+
+        let parsed = parse_models_response(&sample);
+        assert_eq!(
+            parsed.models,
+            vec![
+                "deepseek-v4.1-flash-1214-uncensored",
+                "model-top",
+                "model-enum"
+            ]
+        );
+        assert_eq!(
+            parsed.model_efforts.get("deepseek-v4.1-flash-1214-uncensored"),
+            Some(&vec![
+                "none".to_string(),
+                "low".to_string(),
+                "medium".to_string(),
+                "high".to_string(),
+                "xhigh".to_string()
+            ])
+        );
+        assert_eq!(
+            parsed.model_efforts.get("model-top"),
+            Some(&vec!["low".into(), "high".into(), "max".into()])
+        );
+        assert_eq!(
+            parsed.model_efforts.get("model-enum"),
+            Some(&vec!["minimal".into(), "high".into()])
+        );
+    }
+
+    #[test]
+    fn formats_maintenance_and_openai_http_errors() {
+        let maint = format_http_error(
+            503,
+            Some("300"),
+            Some("active"),
+            r#"{"error":"maintenance_mode","message":"CoArena is in maintenance mode. Please try again later."}"#,
+        );
+        assert!(maint.contains("HTTP 503 (CoArena API maintenance)"));
+        assert!(maint.contains("Retry-After: 300s"));
+
+        let openai = format_http_error(
+            429,
+            None,
+            None,
+            r#"{"error":{"message":"rate limit"}}"#,
+        );
+        assert_eq!(openai, "HTTP 429: rate limit");
+
+        let plain = format_http_error(502, None, None, "  bad gateway  ");
+        assert_eq!(plain, "HTTP 502: bad gateway");
     }
 }

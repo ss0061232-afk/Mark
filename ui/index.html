@@ -15,7 +15,7 @@
           <button
             id="mode-btn"
             type="button"
-            title="Toggle Stealth / Interactive"
+            aria-description="Switch between Stealth click-through and Interactive mode"
             class="mode-pill mode-stealth"
           >
             STEALTH
@@ -42,6 +42,8 @@
             id="settings-btn"
             type="button"
             aria-label="Open settings"
+            aria-expanded="false"
+            aria-controls="settings-panel"
             class="icon-btn"
           >
             <svg id="icon-gear" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -57,12 +59,23 @@
       </header>
 
       <main id="scroll-area" class="overlay-scroll app-main">
-        <form id="settings-panel" class="settings-form" hidden>
+        <form id="settings-panel" class="settings-form" aria-labelledby="settings-heading" hidden>
+          <h1 id="settings-heading" class="settings-title">Settings</h1>
           <div class="field">
-            <label for="api-key">Coarena API Key (Windows Credential Manager)</label>
+            <label for="provider">Provider</label>
+            <select id="provider" name="provider">
+              <option value="hexide">Hexide</option>
+              <option value="eide">eide.pro</option>
+              <option value="coarena">CoArena</option>
+              <option value="custom">Custom (OpenAI-compatible)</option>
+            </select>
+          </div>
+
+          <div class="field">
+            <label id="api-key-label" for="api-key">Hexide API Key (Windows Credential Manager)</label>
             <div class="input-row">
-              <input id="api-key" type="password" placeholder="coa_..." autocomplete="off" />
-              <button id="toggle-key" type="button" aria-label="Show API key" class="eye-btn">
+              <input id="api-key" name="apiKey" type="password" placeholder="sk-hex-..." autocomplete="off" spellcheck="false" autocapitalize="none" autocorrect="off" />
+              <button id="toggle-key" type="button" aria-label="Show API key" aria-pressed="false" class="eye-btn">
                 <svg id="icon-eye" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                   <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
                   <circle cx="12" cy="12" r="3"></circle>
@@ -76,33 +89,37 @@
           </div>
 
           <div class="field">
-            <div class="label-row">
-              <label for="base-url">Base URL</label>
-              <button id="preset-btn" type="button" class="link-btn">
-                Use Coarena DeepSeek preset
-              </button>
-            </div>
-            <input id="base-url" type="url" />
+            <label for="base-url">Base URL</label>
+            <input id="base-url" name="baseUrl" type="url" required spellcheck="false" autocapitalize="none" autocorrect="off" />
           </div>
 
           <div class="field">
             <label for="model">Model</label>
-            <input id="model" type="text" />
+            <input id="model" name="model" type="text" list="model-list" required spellcheck="false" autocapitalize="none" autocorrect="off" />
+            <datalist id="model-list"></datalist>
           </div>
 
           <div class="field">
-            <label for="reasoning-effort">Reasoning Effort</label>
-            <select id="reasoning-effort">
+            <div class="label-row">
+              <label for="reasoning-effort">Reasoning Effort</label>
+              <button id="sync-efforts-btn" type="button" class="link-btn">Sync from API</button>
+            </div>
+            <select id="reasoning-effort" name="reasoningEffort">
               <option value="default">Default (server/model default)</option>
+              <option value="none">None (no thinking)</option>
+              <option value="minimal">Minimal</option>
               <option value="low">Low</option>
               <option value="medium">Medium</option>
               <option value="high">High</option>
+              <option value="xhigh">Extra High (xhigh)</option>
+              <option value="max">Max</option>
             </select>
+            <p id="effort-hint" role="status" class="field-hint" hidden></p>
           </div>
 
           <div class="field">
             <label for="system-prompt">System Prompt</label>
-            <textarea id="system-prompt" rows="3" class="overlay-scroll"></textarea>
+            <textarea id="system-prompt" name="systemPrompt" rows="3" class="overlay-scroll"></textarea>
           </div>
 
           <div class="field">
@@ -110,7 +127,7 @@
               <label for="opacity-slider">Opacity</label>
               <span id="opacity-value" class="tabular-nums">82%</span>
             </div>
-            <input id="opacity-slider" type="range" min="0.40" max="0.95" step="0.01" value="0.82" />
+            <input id="opacity-slider" name="opacity" type="range" min="0.40" max="0.95" step="0.01" value="0.82" />
           </div>
 
           <fieldset class="hotkeys-box">
@@ -118,31 +135,31 @@
             <div class="hotkeys-grid">
               <div>
                 <label for="hk-captureFull">Full Monitor Capture</label>
-                <input id="hk-captureFull" type="text" />
+                <input id="hk-captureFull" name="captureFull" type="text" spellcheck="false" autocapitalize="none" autocorrect="off" />
               </div>
               <div>
                 <label for="hk-captureSnip">Region Snip</label>
-                <input id="hk-captureSnip" type="text" />
+                <input id="hk-captureSnip" name="captureSnip" type="text" spellcheck="false" autocapitalize="none" autocorrect="off" />
               </div>
               <div>
                 <label for="hk-toggleVisibility">Show / Hide</label>
-                <input id="hk-toggleVisibility" type="text" />
+                <input id="hk-toggleVisibility" name="toggleVisibility" type="text" spellcheck="false" autocapitalize="none" autocorrect="off" />
               </div>
               <div>
                 <label for="hk-toggleMode">Toggle Mode</label>
-                <input id="hk-toggleMode" type="text" />
+                <input id="hk-toggleMode" name="toggleMode" type="text" spellcheck="false" autocapitalize="none" autocorrect="off" />
               </div>
               <div>
                 <label for="hk-scrollUp">Scroll Up</label>
-                <input id="hk-scrollUp" type="text" />
+                <input id="hk-scrollUp" name="scrollUp" type="text" spellcheck="false" autocapitalize="none" autocorrect="off" />
               </div>
               <div>
                 <label for="hk-scrollDown">Scroll Down</label>
-                <input id="hk-scrollDown" type="text" />
+                <input id="hk-scrollDown" name="scrollDown" type="text" spellcheck="false" autocapitalize="none" autocorrect="off" />
               </div>
               <div>
                 <label for="hk-cancelClear">Cancel / Clear</label>
-                <input id="hk-cancelClear" type="text" />
+                <input id="hk-cancelClear" name="cancelClear" type="text" spellcheck="false" autocapitalize="none" autocorrect="off" />
               </div>
             </div>
           </fieldset>
@@ -155,12 +172,27 @@
           </div>
         </form>
 
-        <div id="error-box" role="alert" class="error-box" hidden></div>
+        <div id="error-box" role="alert" class="error-box" hidden>
+          <div class="error-head">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
+              <line x1="12" y1="9" x2="12" y2="13"></line>
+              <line x1="12" y1="17" x2="12.01" y2="17"></line>
+            </svg>
+            <span>Error</span>
+          </div>
+          <p id="error-text" class="error-text"></p>
+        </div>
+
+        <div id="loading-state" role="status" class="loading-state" hidden>
+          <span class="spinner" aria-hidden="true"></span>
+          <span>Analyzing screenshot…</span>
+        </div>
 
         <div id="output" class="markdown-body" hidden></div>
 
         <div id="empty-state" class="empty-state">
-          <p class="empty-title">Stateless Visual Overlay Ready</p>
+          <h1 class="empty-title">Stateless Visual Overlay Ready</h1>
           <p class="empty-desc">
             Press <kbd id="hint-full">Ctrl+Alt+S</kbd> for full monitor or
             <kbd id="hint-snip">Ctrl+Alt+A</kbd> to snip a region.

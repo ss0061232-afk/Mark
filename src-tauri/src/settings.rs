@@ -5,9 +5,19 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 pub const KEYRING_SERVICE: &str = "mark-ai-overlay";
-pub const KEYRING_USER: &str = "coarena-api-key";
-pub const DEFAULT_BASE_URL: &str = "https://coarena.ai/api/v1";
-pub const DEFAULT_MODEL: &str = "deepseek-v4-1-flash-1017";
+pub const KEYRING_USER_HEXIDE: &str = "hexide-api-key";
+pub const KEYRING_USER_EIDE: &str = "eide-api-key";
+pub const KEYRING_USER_COARENA: &str = "coarena-api-key";
+pub const KEYRING_USER_CUSTOM: &str = "custom-api-key";
+pub const DEFAULT_PROVIDER: &str = "hexide";
+pub const HEXIDE_BASE_URL: &str = "https://gateway.hexide.fun/v1";
+pub const HEXIDE_DEFAULT_MODEL: &str = "deepseek-v4.1-flash-1214";
+pub const EIDE_BASE_URL: &str = "https://api.eide.pro/v1";
+pub const EIDE_DEFAULT_MODEL: &str = "deepseek-v4.1-flash-1214-uncensored";
+pub const COARENA_BASE_URL: &str = "https://coarena.ai/api/v1";
+pub const COARENA_DEFAULT_MODEL: &str = "deepseek-v4-1-flash-1017";
+pub const DEFAULT_BASE_URL: &str = HEXIDE_BASE_URL;
+pub const DEFAULT_MODEL: &str = HEXIDE_DEFAULT_MODEL;
 pub const DEFAULT_REASONING_EFFORT: &str = "default";
 pub const DEFAULT_SYSTEM_PROMPT: &str = "You are a concise, accurate visual assistant. Analyze the screenshot and provide a direct, well-structured Markdown answer with KaTeX math and fenced code blocks where appropriate.";
 
@@ -40,6 +50,7 @@ impl Default for HotkeyConfig {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
+    pub provider: String,
     pub base_url: String,
     pub model: String,
     pub reasoning_effort: String,
@@ -51,6 +62,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            provider: DEFAULT_PROVIDER.into(),
             base_url: DEFAULT_BASE_URL.into(),
             model: DEFAULT_MODEL.into(),
             reasoning_effort: DEFAULT_REASONING_EFFORT.into(),
@@ -61,11 +73,67 @@ impl Default for Settings {
     }
 }
 
+pub fn normalize_provider(value: &str) -> String {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "hexide" => "hexide".into(),
+        "eide" => "eide".into(),
+        "coarena" => "coarena".into(),
+        "custom" => "custom".into(),
+        _ => DEFAULT_PROVIDER.into(),
+    }
+}
+
+pub fn infer_provider_from_url(base_url: &str) -> String {
+    let lower = base_url.trim().to_ascii_lowercase();
+    if lower.contains("hexide.fun") {
+        "hexide".into()
+    } else if lower.contains("coarena.ai") {
+        "coarena".into()
+    } else if lower.contains("eide.pro") {
+        "eide".into()
+    } else if !lower.is_empty() {
+        "custom".into()
+    } else {
+        DEFAULT_PROVIDER.into()
+    }
+}
+
+pub fn provider_defaults(provider: &str) -> (&'static str, &'static str) {
+    match provider {
+        "eide" => (EIDE_BASE_URL, EIDE_DEFAULT_MODEL),
+        "coarena" => (COARENA_BASE_URL, COARENA_DEFAULT_MODEL),
+        _ => (HEXIDE_BASE_URL, HEXIDE_DEFAULT_MODEL),
+    }
+}
+
+pub fn provider_display_name(provider: &str) -> &'static str {
+    match provider {
+        "hexide" => "Hexide",
+        "eide" => "eide.pro",
+        "coarena" => "CoArena",
+        _ => "Custom provider",
+    }
+}
+
+pub fn keyring_user_for_provider(provider: &str) -> &'static str {
+    match provider {
+        "hexide" => KEYRING_USER_HEXIDE,
+        "eide" => KEYRING_USER_EIDE,
+        "coarena" => KEYRING_USER_COARENA,
+        _ => KEYRING_USER_CUSTOM,
+    }
+}
+
 pub fn normalize_reasoning_effort(value: &str) -> String {
     match value.trim().to_ascii_lowercase().as_str() {
+        "none" => "none".into(),
+        "minimal" => "minimal".into(),
         "low" => "low".into(),
         "medium" => "medium".into(),
         "high" => "high".into(),
+        "xhigh" => "xhigh".into(),
+        "max" => "max".into(),
+        "ultra" => "ultra".into(),
         _ => DEFAULT_REASONING_EFFORT.into(),
     }
 }
@@ -89,7 +157,19 @@ pub fn load_from_path(path: &Path) -> Settings {
     let Ok(raw) = fs::read_to_string(path) else {
         return Settings::default();
     };
-    let mut parsed: Settings = serde_json::from_str(&raw).unwrap_or_default();
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
+        return Settings::default();
+    };
+    let has_provider = val
+        .as_object()
+        .map(|o| o.contains_key("provider"))
+        .unwrap_or(false);
+    let mut parsed: Settings = serde_json::from_value(val).unwrap_or_default();
+    parsed.provider = if has_provider {
+        normalize_provider(&parsed.provider)
+    } else {
+        infer_provider_from_url(&parsed.base_url)
+    };
     parsed.opacity = clamp_opacity(parsed.opacity);
     parsed.reasoning_effort = normalize_reasoning_effort(&parsed.reasoning_effort);
     parsed
@@ -97,14 +177,18 @@ pub fn load_from_path(path: &Path) -> Settings {
 
 pub fn save_to_path(path: &Path, settings: &Settings) -> Result<Settings, String> {
     let mut normalized = settings.clone();
+    normalized.provider = normalize_provider(&normalized.provider);
+    let (def_url, def_model) = provider_defaults(&normalized.provider);
     normalized.opacity = clamp_opacity(normalized.opacity);
     normalized.reasoning_effort = normalize_reasoning_effort(&normalized.reasoning_effort);
     normalized.base_url = normalized.base_url.trim().trim_end_matches('/').to_string();
     if normalized.base_url.is_empty() {
-        normalized.base_url = DEFAULT_BASE_URL.into();
+        normalized.base_url = def_url.into();
     }
     if normalized.model.trim().is_empty() {
-        normalized.model = DEFAULT_MODEL.into();
+        normalized.model = def_model.into();
+    } else {
+        normalized.model = normalized.model.trim().to_string();
     }
 
     let parent = path
@@ -149,9 +233,9 @@ pub fn save_settings_disk(settings: &Settings) -> Result<Settings, String> {
     save_to_path(&path, settings)
 }
 
-pub fn get_api_key_keyring() -> Result<String, String> {
-    let entry =
-        Entry::new(KEYRING_SERVICE, KEYRING_USER).map_err(|e| format!("keyring init failed: {e}"))?;
+pub fn get_api_key_for_provider(provider: &str) -> Result<String, String> {
+    let entry = Entry::new(KEYRING_SERVICE, keyring_user_for_provider(provider))
+        .map_err(|e| format!("keyring init failed: {e}"))?;
     match entry.get_password() {
         Ok(secret) => Ok(secret),
         Err(KeyringError::NoEntry) => Ok(String::new()),
@@ -159,9 +243,9 @@ pub fn get_api_key_keyring() -> Result<String, String> {
     }
 }
 
-pub fn save_api_key_keyring(key: &str) -> Result<(), String> {
-    let entry =
-        Entry::new(KEYRING_SERVICE, KEYRING_USER).map_err(|e| format!("keyring init failed: {e}"))?;
+pub fn save_api_key_for_provider(provider: &str, key: &str) -> Result<(), String> {
+    let entry = Entry::new(KEYRING_SERVICE, keyring_user_for_provider(provider))
+        .map_err(|e| format!("keyring init failed: {e}"))?;
     let trimmed = key.trim();
     if trimmed.is_empty() {
         match entry.delete_credential() {
@@ -196,33 +280,45 @@ mod tests {
         let path = dir.join("settings.json");
 
         let input = Settings {
-            base_url: "https://coarena.ai/api/v1/".into(),
-            model: "deepseek-v4-1-flash-1017".into(),
-            reasoning_effort: "HIGH".into(),
+            provider: "eide".into(),
+            base_url: "https://api.eide.pro/v1/".into(),
+            model: "deepseek-v4.1-flash-1214-uncensored".into(),
+            reasoning_effort: "XHIGH".into(),
             system_prompt: "Short".into(),
             opacity: 0.1,
             hotkeys: HotkeyConfig::default(),
         };
         let saved = save_to_path(&path, &input).unwrap();
+        assert_eq!(saved.provider, "eide");
         assert_eq!(saved.opacity, 0.40);
-        assert_eq!(saved.base_url, "https://coarena.ai/api/v1");
-        assert_eq!(saved.reasoning_effort, "high");
+        assert_eq!(saved.base_url, "https://api.eide.pro/v1");
+        assert_eq!(saved.reasoning_effort, "xhigh");
         assert!(!dir.join("settings.json.tmp").exists());
 
         let loaded = load_from_path(&path);
         assert_eq!(loaded, saved);
 
-        let high = save_to_path(
+        for effort in ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"] {
+            assert_eq!(normalize_reasoning_effort(&effort.to_ascii_uppercase()), effort);
+        }
+
+        let coarena = save_to_path(
             &path,
             &Settings {
+                provider: "coarena".into(),
+                base_url: String::new(),
+                model: String::new(),
                 opacity: 1.5,
                 reasoning_effort: "invalid".into(),
                 ..saved
             },
         )
         .unwrap();
-        assert_eq!(high.opacity, 0.95);
-        assert_eq!(high.reasoning_effort, "default");
+        assert_eq!(coarena.provider, "coarena");
+        assert_eq!(coarena.base_url, COARENA_BASE_URL);
+        assert_eq!(coarena.model, COARENA_DEFAULT_MODEL);
+        assert_eq!(coarena.opacity, 0.95);
+        assert_eq!(coarena.reasoning_effort, "default");
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -234,10 +330,22 @@ mod tests {
         fs::write(&path, r#"{"opacity": 0.65}"#).unwrap();
         let loaded = load_from_path(&path);
         assert_eq!(loaded.opacity, 0.65);
-        assert_eq!(loaded.base_url, DEFAULT_BASE_URL);
-        assert_eq!(loaded.model, "deepseek-v4-1-flash-1017");
+        assert_eq!(loaded.provider, "hexide");
+        assert_eq!(loaded.base_url, "https://gateway.hexide.fun/v1");
+        assert_eq!(loaded.model, "deepseek-v4.1-flash-1214");
         assert_eq!(loaded.reasoning_effort, "default");
         assert_eq!(loaded.hotkeys.capture_full, "Ctrl+Alt+S");
+
+        let legacy_path = dir.join("legacy.json");
+        fs::write(&legacy_path, r#"{"baseUrl": "https://coarena.ai/api/v1"}"#).unwrap();
+        let legacy = load_from_path(&legacy_path);
+        assert_eq!(legacy.provider, "coarena");
+
+        let eide_path = dir.join("eide.json");
+        fs::write(&eide_path, r#"{"baseUrl": "https://api.eide.pro/v1"}"#).unwrap();
+        let eide = load_from_path(&eide_path);
+        assert_eq!(eide.provider, "eide");
+
         let _ = fs::remove_dir_all(&dir);
     }
 }
