@@ -2,76 +2,10 @@
   const { invoke } = window.__TAURI__.core;
   const { listen } = window.__TAURI__.event;
 
-  const PROVIDERS = {
-    hexide: {
-      label: "Hexide",
-      baseUrl: "https://gateway.hexide.fun/v1",
-      model: "deepseek-v4.1-flash-1214",
-      keyPlaceholder: "sk-hex-...",
-      efforts: ["none", "minimal", "low", "medium", "high", "xhigh", "max"],
-    },
-    eide: {
-      label: "eide.pro",
-      baseUrl: "https://api.eide.pro/v1",
-      model: "deepseek-v4.1-flash-1214-uncensored",
-      keyPlaceholder: "prm_...",
-      efforts: ["none", "minimal", "low", "medium", "high", "xhigh", "max"],
-    },
-    coarena: {
-      label: "CoArena",
-      baseUrl: "https://coarena.ai/api/v1",
-      model: "deepseek-v4-1-flash-1017",
-      keyPlaceholder: "coa_...",
-      efforts: ["none", "low", "medium", "high", "max"],
-    },
-    custom: {
-      label: "Custom",
-      baseUrl: "",
-      model: "",
-      keyPlaceholder: "sk-...",
-      efforts: ["none", "minimal", "low", "medium", "high", "xhigh", "max"],
-    },
-  };
-  const EFFORT_LABELS = {
-    default: "Default (server/model default)",
-    none: "None (no thinking)",
-    minimal: "Minimal",
-    low: "Low",
-    medium: "Medium",
-    high: "High",
-    xhigh: "Extra High (xhigh)",
-    max: "Max",
-    ultra: "Ultra",
-  };
-  const HOTKEY_KEYS = [
-    "captureFull",
-    "captureSnip",
-    "toggleVisibility",
-    "toggleMode",
-    "scrollUp",
-    "scrollDown",
-    "cancelClear",
-    "toggleTray",
-  ];
-
-  let settings = {
-    provider: "hexide",
-    baseUrl: PROVIDERS.hexide.baseUrl,
-    model: PROVIDERS.hexide.model,
-    reasoningEffort: "default",
-    systemPrompt: "",
-    opacity: 0.82,
-    hotkeys: {
-      captureFull: "Ctrl+Alt+S",
-      captureSnip: "Ctrl+Alt+A",
-      toggleVisibility: "Ctrl+Alt+H",
-      toggleMode: "Ctrl+Alt+I",
-      scrollUp: "Ctrl+Alt+Up",
-      scrollDown: "Ctrl+Alt+Down",
-      cancelClear: "Ctrl+Alt+X",
-      toggleTray: "Ctrl+Alt+T",
-    },
-  };
+  let settings = null;
+  let providers = [];
+  let providerById = {};
+  let hotkeySpecs = [];
 
   let showSettings = false;
   let streaming = false;
@@ -79,9 +13,8 @@
   let hasError = false;
   let pinned = true;
   let lastCopyMsg = "";
-  let discoveredModelEfforts = {};
-  let syncGen = 0;
   let keyReqGen = 0;
+  let effortReqGen = 0;
   const copyTimers = new WeakMap();
 
   const MARKDOWN_SANITIZER = {
@@ -129,6 +62,7 @@
   const promptInput = document.getElementById("system-prompt");
   const opacitySlider = document.getElementById("opacity-slider");
   const opacityValue = document.getElementById("opacity-value");
+  const hotkeysGrid = document.getElementById("hotkeys-grid");
   const settingsStatus = document.getElementById("settings-status");
   const cancelSettingsBtn = document.getElementById("cancel-settings");
   const saveSettingsBtn = document.getElementById("save-settings");
@@ -146,6 +80,7 @@
   }
 
   function applyHotkeyLabels() {
+    if (!settings) return;
     const hk = settings.hotkeys;
     document.getElementById("hint-full").textContent = hk.captureFull;
     document.getElementById("hint-snip").textContent = hk.captureSnip;
@@ -212,36 +147,37 @@
   }
 
   function applyProviderChrome(providerId) {
-    const info = PROVIDERS[providerId] || PROVIDERS.hexide;
+    const info = providerById[providerId] || providers[0];
+    if (!info) return;
     apiKeyLabel.textContent = `${info.label} API Key (Windows Credential Manager)`;
     apiKeyInput.placeholder = info.keyPlaceholder;
   }
 
-  function renderEffortOptions(providerId, modelId, preferredValue) {
-    const apiEfforts = modelId ? discoveredModelEfforts[modelId] : null;
-    const baseEfforts =
-      apiEfforts && apiEfforts.length > 0
-        ? apiEfforts
-        : (PROVIDERS[providerId] || PROVIDERS.hexide).efforts;
-
-    const options = ["default"];
-    for (const effort of baseEfforts) {
-      if (effort && effort !== "default" && !options.includes(effort)) {
-        options.push(effort);
-      }
-    }
-    if (preferredValue && preferredValue !== "default" && !options.includes(preferredValue)) {
-      options.push(preferredValue);
-    }
-
+  function applyEffortOptions(resolved) {
     effortSelect.replaceChildren();
-    for (const val of options) {
+    for (const item of resolved.options) {
       const opt = document.createElement("option");
-      opt.value = val;
-      opt.textContent = EFFORT_LABELS[val] || val;
+      opt.value = item.value;
+      opt.textContent = item.label;
       effortSelect.append(opt);
     }
-    effortSelect.value = preferredValue && options.includes(preferredValue) ? preferredValue : "default";
+    effortSelect.value = resolved.selected;
+  }
+
+  function refreshEfforts(providerId, modelId, preferred, clearDiscovered = false) {
+    const reqId = ++effortReqGen;
+    return invoke("resolve_effort_options", {
+      provider: providerId,
+      model: modelId,
+      preferred,
+      clearDiscovered,
+    })
+      .then((resolved) => {
+        if (reqId !== effortReqGen) return false;
+        applyEffortOptions(resolved);
+        return true;
+      })
+      .catch(() => false);
   }
 
   function loadProviderKey(providerId) {
@@ -263,89 +199,85 @@
   }
 
   async function syncProviderModels({ quiet }) {
-    const reqId = ++syncGen;
-    const url = baseUrlInput.value.trim();
-    if (!url.startsWith("https://") && !url.startsWith("http://")) {
-      modelList.replaceChildren();
-      effortHint.textContent = "";
-      effortHint.hidden = true;
-      return;
-    }
-
+    const requestedModel = modelInput.value.trim();
+    const activeProvider = providerSelect.value;
     syncEffortsBtn.disabled = true;
     syncEffortsBtn.textContent = "Syncing...";
     try {
-      const info = await invoke("fetch_provider_models", {
-        baseUrl: url,
-        provider: providerSelect.value,
+      const res = await invoke("fetch_provider_models", {
+        baseUrl: baseUrlInput.value,
+        provider: activeProvider,
+        model: requestedModel,
+        preferredEffort: effortSelect.value,
+        quiet,
         apiKey: apiKeyInput.value.trim() || null,
       });
-      if (reqId !== syncGen) return;
+      if (res.stale) return;
 
-      const models = Array.isArray(info?.models) ? info.models : [];
       modelList.replaceChildren();
-      for (const id of models) {
+      for (const id of res.models) {
         const opt = document.createElement("option");
         opt.value = id;
         modelList.append(opt);
       }
 
-      discoveredModelEfforts = info?.modelEfforts || {};
-      const curModel = modelInput.value.trim();
-      renderEffortOptions(providerSelect.value, curModel, effortSelect.value);
-
-      const modelEfforts = discoveredModelEfforts[curModel];
-      if (modelEfforts && modelEfforts.length > 0) {
-        effortHint.textContent = `Synced ${models.length} models · API efforts loaded for ${curModel}`;
-        effortHint.hidden = false;
-      } else if (!quiet) {
-        effortHint.textContent = `Synced ${models.length} models · Using built-in effort options`;
-        effortHint.hidden = false;
+      if (modelInput.value.trim() === requestedModel) {
+        applyEffortOptions(res.efforts);
       } else {
-        effortHint.textContent = "";
-        effortHint.hidden = true;
+        void refreshEfforts(activeProvider, modelInput.value.trim(), effortSelect.value, false);
       }
+
+      effortHint.textContent = res.hint;
+      effortHint.hidden = !res.hint;
     } catch {
-      if (reqId !== syncGen) return;
       if (!quiet) {
         effortHint.textContent = "Could not reach /models — using built-in effort options";
         effortHint.hidden = false;
       }
     } finally {
-      if (reqId === syncGen) {
-        syncEffortsBtn.disabled = false;
-        syncEffortsBtn.textContent = "Sync from API";
-      }
+      syncEffortsBtn.disabled = false;
+      syncEffortsBtn.textContent = "Sync from API";
     }
   }
 
   function populateSettingsForm() {
-    const activeProvider = settings.provider || "hexide";
+    if (!settings) return;
+    const activeProvider = providerById[settings.provider]
+      ? settings.provider
+      : (providers[0]?.id || "hexide");
     providerSelect.value = activeProvider;
     baseUrlInput.value = settings.baseUrl;
     modelInput.value = settings.model;
     applyProviderChrome(activeProvider);
-    renderEffortOptions(activeProvider, settings.model, settings.reasoningEffort || "default");
     promptInput.value = settings.systemPrompt;
     opacitySlider.value = String(settings.opacity);
     opacitySlider.setAttribute("aria-valuetext", `${Math.round(settings.opacity * 100)}%`);
     opacityValue.textContent = `${Math.round(settings.opacity * 100)}%`;
-    for (const key of HOTKEY_KEYS) {
-      document.getElementById(`hk-${key}`).value = settings.hotkeys[key] || "";
+    for (const spec of hotkeySpecs) {
+      const input = document.getElementById(`hk-${spec.key}`);
+      if (input) input.value = settings.hotkeys[spec.key] || "";
     }
     effortHint.textContent = "";
     effortHint.hidden = true;
     settingsStatus.hidden = true;
   }
 
-  function openSettingsPanel(open, returnFocus = false) {
+  async function openSettingsPanel(open, returnFocus = false) {
     showSettings = open;
-    setShellOpacity(settings.opacity);
+    if (settings) setShellOpacity(settings.opacity);
     resetApiKeyMask();
     if (open) {
+      if (providers.length === 0) await bootstrapReady;
       populateSettingsForm();
       void loadProviderKey(providerSelect.value);
-      void syncProviderModels({ quiet: true });
+      void refreshEfforts(
+        providerSelect.value,
+        settings.model,
+        settings.reasoningEffort || "default",
+        true,
+      ).then((applied) => {
+        if (applied) void syncProviderModels({ quiet: true });
+      });
       syncView();
       apiKeyInput.focus();
       return;
@@ -363,24 +295,6 @@
       const tex = el.getAttribute("data-tex") || "";
       const displayMode = el.classList.contains("math-display");
       window.katex.render(tex, el, { displayMode, throwOnError: false });
-    }
-  }
-
-  function legacyCopy(text) {
-    const prev = document.activeElement;
-    const area = document.createElement("textarea");
-    area.value = text;
-    area.setAttribute("readonly", "");
-    area.style.cssText = "position:fixed;inset-block-start:0;opacity:0";
-    document.body.append(area);
-    area.select();
-    try {
-      return document.execCommand("copy");
-    } finally {
-      area.remove();
-      if (prev && typeof prev.focus === "function") {
-        prev.focus({ preventScroll: true });
-      }
     }
   }
 
@@ -432,10 +346,10 @@
 
     let ok = false;
     try {
-      await navigator.clipboard.writeText(raw);
+      await invoke("copy_text", { text: raw });
       ok = true;
     } catch {
-      ok = legacyCopy(raw);
+      ok = false;
     }
     reportCopy(button, ok);
   }
@@ -465,7 +379,7 @@
     if (!link) return;
     e.preventDefault();
     const href = link.getAttribute("href") || "";
-    if (href.startsWith("https://") || href.startsWith("http://")) {
+    if (href && href !== "#") {
       void invoke("open_external_url", { url: href }).catch(() => {});
     }
   });
@@ -484,17 +398,17 @@
   });
 
   settingsBtn.addEventListener("click", () => {
-    openSettingsPanel(!showSettings, showSettings);
+    void openSettingsPanel(!showSettings, showSettings);
   });
 
   cancelSettingsBtn.addEventListener("click", () => {
-    openSettingsPanel(false, true);
+    void openSettingsPanel(false, true);
   });
 
   document.addEventListener("keydown", (e) => {
     if (showSettings && e.key === "Escape") {
       e.preventDefault();
-      openSettingsPanel(false, true);
+      void openSettingsPanel(false, true);
     }
   });
 
@@ -509,26 +423,27 @@
 
   providerSelect.addEventListener("change", () => {
     const nextProvider = providerSelect.value;
-    const preset = PROVIDERS[nextProvider] || PROVIDERS.hexide;
+    const preset = providerById[nextProvider] || providers[0];
     applyProviderChrome(nextProvider);
-    if (nextProvider !== "custom") {
+    if (preset && nextProvider !== "custom") {
       baseUrlInput.value = preset.baseUrl;
       modelInput.value = preset.model;
     }
-    discoveredModelEfforts = {};
     modelList.replaceChildren();
     effortHint.textContent = "";
     effortHint.hidden = true;
-    renderEffortOptions(nextProvider, modelInput.value.trim(), "default");
     void loadProviderKey(nextProvider);
-    void syncProviderModels({ quiet: true });
+    void refreshEfforts(nextProvider, modelInput.value.trim(), "default", true).then((applied) => {
+      if (applied) void syncProviderModels({ quiet: true });
+    });
   });
 
   modelInput.addEventListener("input", () => {
-    renderEffortOptions(
+    void refreshEfforts(
       providerSelect.value,
       modelInput.value.trim(),
       effortSelect.value,
+      false,
     );
   });
 
@@ -551,8 +466,9 @@
     settingsStatus.hidden = true;
 
     const hotkeys = {};
-    for (const key of HOTKEY_KEYS) {
-      hotkeys[key] = document.getElementById(`hk-${key}`).value;
+    for (const spec of hotkeySpecs) {
+      const input = document.getElementById(`hk-${spec.key}`);
+      hotkeys[spec.key] = input ? input.value : "";
     }
 
     const nextDraft = {
@@ -566,14 +482,13 @@
     };
 
     try {
-      await invoke("save_api_key", {
-        key: apiKeyInput.value,
-        provider: providerSelect.value,
+      settings = await invoke("save_settings", {
+        settings: nextDraft,
+        apiKey: apiKeyInput.value,
       });
-      settings = await invoke("save_settings", { settings: nextDraft });
       applyHotkeyLabels();
       setShellOpacity(settings.opacity);
-      openSettingsPanel(false, true);
+      await openSettingsPanel(false, true);
     } catch (err) {
       settingsStatus.textContent = String(err);
       settingsStatus.className = "status-msg status-err";
@@ -584,9 +499,41 @@
     }
   });
 
-  invoke("load_settings")
-    .then((loaded) => {
-      settings = loaded;
+  function buildCatalogControls() {
+    providerSelect.replaceChildren();
+    for (const p of providers) {
+      const opt = document.createElement("option");
+      opt.value = p.id;
+      opt.textContent = p.optionLabel;
+      providerSelect.append(opt);
+    }
+
+    hotkeysGrid.replaceChildren();
+    for (const spec of hotkeySpecs) {
+      const wrap = document.createElement("div");
+      const label = document.createElement("label");
+      label.setAttribute("for", `hk-${spec.key}`);
+      label.textContent = spec.label;
+      const input = document.createElement("input");
+      input.id = `hk-${spec.key}`;
+      input.name = spec.key;
+      input.type = "text";
+      input.spellcheck = false;
+      input.setAttribute("autocapitalize", "none");
+      input.setAttribute("autocorrect", "off");
+      wrap.append(label, input);
+      hotkeysGrid.append(wrap);
+    }
+  }
+
+  const bootstrapReady = invoke("get_ui_bootstrap")
+    .then((boot) => {
+      settings = boot.settings;
+      providers = boot.providers;
+      providerById = Object.fromEntries(providers.map((p) => [p.id, p]));
+      hotkeySpecs = boot.hotkeySpecs;
+      buildCatalogControls();
+      setMode(boot.mode);
       applyHotkeyLabels();
       setShellOpacity(settings.opacity);
     })
@@ -598,7 +545,7 @@
       hasError = false;
       hasOutput = false;
       pinned = true;
-      setShellOpacity(settings.opacity);
+      if (settings) setShellOpacity(settings.opacity);
       errorText.textContent = "";
       outputEl.replaceChildren();
       setStreaming(true);

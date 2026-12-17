@@ -5,7 +5,8 @@ mod settings;
 mod snip;
 mod stealth;
 
-use settings::{HotkeyConfig, Settings};
+use settings::{HotkeyConfig, HotkeySpec, ProviderSpec, ResolvedEfforts, Settings};
+use std::collections::HashMap;
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -24,6 +25,26 @@ pub struct AppState {
     pub stream_gen: AtomicU64,
     pub snip_escape_registered: AtomicBool,
     pub tray_visible: AtomicBool,
+    pub discovered_efforts: Mutex<HashMap<String, Vec<String>>>,
+    pub sync_gen: AtomicU64,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UiBootstrap {
+    pub settings: Settings,
+    pub providers: &'static [ProviderSpec],
+    pub hotkey_specs: &'static [HotkeySpec],
+    pub mode: &'static str,
+}
+
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderModelsSync {
+    pub stale: bool,
+    pub models: Vec<String>,
+    pub efforts: ResolvedEfforts,
+    pub hint: String,
 }
 
 pub fn normalize_shortcut(raw: &str) -> String {
@@ -231,6 +252,26 @@ fn register_shortcuts(app: &AppHandle, hotkeys: &HotkeyConfig) -> Result<(), Str
 }
 
 #[tauri::command]
+fn get_ui_bootstrap(state: tauri::State<'_, AppState>) -> UiBootstrap {
+    let settings = state
+        .settings
+        .lock()
+        .map(|s| s.clone())
+        .unwrap_or_default();
+    let mode = if state.interactive.load(Ordering::SeqCst) {
+        "interactive"
+    } else {
+        "stealth"
+    };
+    UiBootstrap {
+        settings,
+        providers: settings::PROVIDERS,
+        hotkey_specs: settings::HOTKEY_SPECS,
+        mode,
+    }
+}
+
+#[tauri::command]
 fn load_settings(state: tauri::State<'_, AppState>) -> Settings {
     state
         .settings
@@ -244,6 +285,7 @@ fn save_settings(
     app: AppHandle,
     state: tauri::State<'_, AppState>,
     settings: Settings,
+    api_key: Option<String>,
 ) -> Result<Settings, String> {
     let old = state
         .settings
@@ -256,11 +298,46 @@ fn save_settings(
         return Err(err);
     }
 
-    let saved = settings::save_settings_disk(&settings)?;
+    if let Some(key) = api_key {
+        let target = settings::normalize_provider(&settings.provider);
+        if let Err(err) = settings::save_api_key_for_provider(&target, &key) {
+            let _ = register_shortcuts(&app, &old.hotkeys);
+            return Err(err);
+        }
+    }
+
+    let saved = match settings::save_settings_disk(&settings) {
+        Ok(saved) => saved,
+        Err(err) => {
+            let _ = register_shortcuts(&app, &old.hotkeys);
+            return Err(err);
+        }
+    };
     if let Ok(mut guard) = state.settings.lock() {
         *guard = saved.clone();
     }
     Ok(saved)
+}
+
+#[tauri::command]
+fn resolve_effort_options(
+    state: tauri::State<'_, AppState>,
+    provider: String,
+    model: String,
+    preferred: String,
+    clear_discovered: Option<bool>,
+) -> ResolvedEfforts {
+    if clear_discovered.unwrap_or(false) {
+        state.sync_gen.fetch_add(1, Ordering::SeqCst);
+        if let Ok(mut guard) = state.discovered_efforts.lock() {
+            guard.clear();
+        }
+    }
+    let guard = state.discovered_efforts.lock();
+    match guard {
+        Ok(map) => settings::resolve_effort_options(&provider, &model, &preferred, &map),
+        Err(_) => settings::resolve_effort_options(&provider, &model, &preferred, &HashMap::new()),
+    }
 }
 
 #[tauri::command]
@@ -296,16 +373,105 @@ fn save_api_key(
 
 #[tauri::command]
 async fn fetch_provider_models(
+    state: tauri::State<'_, AppState>,
     base_url: String,
     provider: String,
+    model: String,
+    preferred_effort: String,
+    quiet: bool,
     api_key: Option<String>,
-) -> Result<ai::ProviderModelsInfo, String> {
-    let valid_url = validate_external_url(&base_url)?.to_string();
+) -> Result<ProviderModelsSync, String> {
+    let my_gen = state.sync_gen.fetch_add(1, Ordering::SeqCst) + 1;
+    let Ok(valid_url) = validate_external_url(&base_url) else {
+        if state.sync_gen.load(Ordering::SeqCst) == my_gen {
+            if let Ok(mut guard) = state.discovered_efforts.lock() {
+                guard.clear();
+            }
+        }
+        return Ok(ProviderModelsSync {
+            stale: false,
+            models: Vec::new(),
+            efforts: settings::resolve_effort_options(
+                &provider,
+                &model,
+                &preferred_effort,
+                &HashMap::new(),
+            ),
+            hint: String::new(),
+        });
+    };
+    let valid_url = valid_url.to_string();
     let resolved_key = match api_key {
         Some(k) if !k.trim().is_empty() => k,
         _ => settings::get_api_key_for_provider(&provider).unwrap_or_default(),
     };
-    ai::fetch_provider_models(&valid_url, &resolved_key).await
+
+    let fetch_res = ai::fetch_provider_models(&valid_url, &resolved_key).await;
+    if state.sync_gen.load(Ordering::SeqCst) != my_gen {
+        return Ok(ProviderModelsSync {
+            stale: true,
+            models: Vec::new(),
+            efforts: settings::resolve_effort_options(
+                &provider,
+                &model,
+                &preferred_effort,
+                &HashMap::new(),
+            ),
+            hint: String::new(),
+        });
+    }
+
+    match fetch_res {
+        Ok(info) => {
+            let efforts = settings::resolve_effort_options(
+                &provider,
+                &model,
+                &preferred_effort,
+                &info.model_efforts,
+            );
+            let hint = ai::format_models_sync_hint(
+                info.models.len(),
+                &model,
+                efforts.from_api,
+                quiet,
+                false,
+            );
+            if let Ok(mut guard) = state.discovered_efforts.lock() {
+                *guard = info.model_efforts;
+            }
+            Ok(ProviderModelsSync {
+                stale: false,
+                models: info.models,
+                efforts,
+                hint,
+            })
+        }
+        Err(_) => {
+            let efforts = match state.discovered_efforts.lock() {
+                Ok(guard) => {
+                    settings::resolve_effort_options(&provider, &model, &preferred_effort, &guard)
+                }
+                Err(_) => settings::resolve_effort_options(
+                    &provider,
+                    &model,
+                    &preferred_effort,
+                    &HashMap::new(),
+                ),
+            };
+            let hint = ai::format_models_sync_hint(0, &model, false, quiet, true);
+            Ok(ProviderModelsSync {
+                stale: false,
+                models: Vec::new(),
+                efforts,
+                hint,
+            })
+        }
+    }
+}
+
+#[tauri::command]
+fn copy_text(text: String) -> Result<(), String> {
+    stealth::copy_text_to_clipboard(&text)
 }
 
 #[tauri::command]
@@ -365,6 +531,8 @@ pub fn run() {
             stream_gen: AtomicU64::new(0),
             snip_escape_registered: AtomicBool::new(false),
             tray_visible: AtomicBool::new(true),
+            discovered_efforts: Mutex::new(HashMap::new()),
+            sync_gen: AtomicU64::new(0),
         })
         .plugin(tauri_plugin_global_shortcut::Builder::new().build());
 
@@ -444,11 +612,14 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            get_ui_bootstrap,
             load_settings,
             save_settings,
             get_api_key,
             save_api_key,
+            resolve_effort_options,
             fetch_provider_models,
+            copy_text,
             cancel_stream,
             toggle_interactive_mode,
             open_external_url,

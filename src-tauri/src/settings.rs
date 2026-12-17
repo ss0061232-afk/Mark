@@ -1,5 +1,6 @@
 use keyring::{Entry, Error as KeyringError};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -20,6 +21,117 @@ pub const DEFAULT_BASE_URL: &str = HEXIDE_BASE_URL;
 pub const DEFAULT_MODEL: &str = HEXIDE_DEFAULT_MODEL;
 pub const DEFAULT_REASONING_EFFORT: &str = "default";
 pub const DEFAULT_SYSTEM_PROMPT: &str = "You are a concise, accurate visual assistant. Analyze the screenshot and provide a direct, well-structured Markdown answer with KaTeX math and fenced code blocks where appropriate.";
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderSpec {
+    pub id: &'static str,
+    pub label: &'static str,
+    pub option_label: &'static str,
+    pub base_url: &'static str,
+    pub model: &'static str,
+    pub key_placeholder: &'static str,
+    pub efforts: &'static [&'static str],
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct HotkeySpec {
+    pub key: &'static str,
+    pub label: &'static str,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct EffortOption {
+    pub value: String,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolvedEfforts {
+    pub options: Vec<EffortOption>,
+    pub selected: String,
+    pub from_api: bool,
+}
+
+const EFFORTS_FULL: &[&str] = &["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+const EFFORTS_COARENA: &[&str] = &["none", "low", "medium", "high", "max"];
+
+pub const PROVIDERS: &[ProviderSpec] = &[
+    ProviderSpec {
+        id: "hexide",
+        label: "Hexide",
+        option_label: "Hexide",
+        base_url: HEXIDE_BASE_URL,
+        model: HEXIDE_DEFAULT_MODEL,
+        key_placeholder: "sk-hex-...",
+        efforts: EFFORTS_FULL,
+    },
+    ProviderSpec {
+        id: "eide",
+        label: "eide.pro",
+        option_label: "eide.pro",
+        base_url: EIDE_BASE_URL,
+        model: EIDE_DEFAULT_MODEL,
+        key_placeholder: "prm_...",
+        efforts: EFFORTS_FULL,
+    },
+    ProviderSpec {
+        id: "coarena",
+        label: "CoArena",
+        option_label: "CoArena",
+        base_url: COARENA_BASE_URL,
+        model: COARENA_DEFAULT_MODEL,
+        key_placeholder: "coa_...",
+        efforts: EFFORTS_COARENA,
+    },
+    ProviderSpec {
+        id: "custom",
+        label: "Custom",
+        option_label: "Custom (OpenAI-compatible)",
+        base_url: "",
+        model: "",
+        key_placeholder: "sk-...",
+        efforts: EFFORTS_FULL,
+    },
+];
+
+pub const HOTKEY_SPECS: &[HotkeySpec] = &[
+    HotkeySpec {
+        key: "captureFull",
+        label: "Full Monitor Capture",
+    },
+    HotkeySpec {
+        key: "captureSnip",
+        label: "Region Snip",
+    },
+    HotkeySpec {
+        key: "toggleVisibility",
+        label: "Show / Hide",
+    },
+    HotkeySpec {
+        key: "toggleMode",
+        label: "Toggle Mode",
+    },
+    HotkeySpec {
+        key: "scrollUp",
+        label: "Scroll Up",
+    },
+    HotkeySpec {
+        key: "scrollDown",
+        label: "Scroll Down",
+    },
+    HotkeySpec {
+        key: "cancelClear",
+        label: "Cancel / Clear",
+    },
+    HotkeySpec {
+        key: "toggleTray",
+        label: "Show / Hide Tray",
+    },
+];
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
@@ -114,6 +226,92 @@ pub fn provider_display_name(provider: &str) -> &'static str {
         "eide" => "eide.pro",
         "coarena" => "CoArena",
         _ => "Custom provider",
+    }
+}
+
+pub fn provider_spec(provider: &str) -> &'static ProviderSpec {
+    PROVIDERS
+        .iter()
+        .find(|p| p.id == provider)
+        .unwrap_or(&PROVIDERS[0])
+}
+
+pub fn effort_label(value: &str) -> &str {
+    match value {
+        "default" => "Default (server/model default)",
+        "none" => "None (no thinking)",
+        "minimal" => "Minimal",
+        "low" => "Low",
+        "medium" => "Medium",
+        "high" => "High",
+        "xhigh" => "Extra High (xhigh)",
+        "max" => "Max",
+        "ultra" => "Ultra",
+        _ => value,
+    }
+}
+
+pub fn resolve_effort_options(
+    provider: &str,
+    model: &str,
+    preferred: &str,
+    discovered: &HashMap<String, Vec<String>>,
+) -> ResolvedEfforts {
+    let trimmed_model = model.trim();
+    let api_efforts = if trimmed_model.is_empty() {
+        None
+    } else {
+        discovered.get(trimmed_model).filter(|v| !v.is_empty())
+    };
+    let from_api = api_efforts.is_some();
+
+    let mut values = vec![DEFAULT_REASONING_EFFORT.to_string()];
+    if let Some(efforts) = api_efforts {
+        for effort in efforts {
+            if !effort.is_empty()
+                && effort != DEFAULT_REASONING_EFFORT
+                && !values.contains(effort)
+            {
+                values.push(effort.clone());
+            }
+        }
+    } else {
+        for &effort in provider_spec(provider).efforts {
+            if !effort.is_empty()
+                && effort != DEFAULT_REASONING_EFFORT
+                && !values.iter().any(|v| v == effort)
+            {
+                values.push(effort.to_string());
+            }
+        }
+    }
+
+    let pref = preferred.trim();
+    if !pref.is_empty()
+        && pref != DEFAULT_REASONING_EFFORT
+        && !values.iter().any(|v| v == pref)
+    {
+        values.push(pref.to_string());
+    }
+
+    let selected = if !pref.is_empty() && values.iter().any(|v| v == pref) {
+        pref.to_string()
+    } else {
+        DEFAULT_REASONING_EFFORT.to_string()
+    };
+
+    let options = values
+        .into_iter()
+        .map(|value| {
+            let label = effort_label(&value).to_string();
+            EffortOption { value, label }
+        })
+        .collect();
+
+    ResolvedEfforts {
+        options,
+        selected,
+        from_api,
     }
 }
 
@@ -375,5 +573,35 @@ mod tests {
         assert_eq!(eide.provider, "eide");
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolve_effort_options_prefers_api_preserves_custom_and_falls_back() {
+        let discovered = HashMap::from([(
+            "custom-model".to_string(),
+            vec!["low".into(), "low".into(), "ultra".into(), "default".into()],
+        )]);
+
+        let coarena = resolve_effort_options("coarena", "any", "high", &discovered);
+        assert!(!coarena.from_api);
+        assert_eq!(coarena.selected, "high");
+        let coarena_vals: Vec<&str> = coarena.options.iter().map(|o| o.value.as_str()).collect();
+        assert_eq!(coarena_vals, vec!["default", "none", "low", "medium", "high", "max"]);
+
+        let from_api = resolve_effort_options("hexide", " custom-model ", "turbo", &discovered);
+        assert!(from_api.from_api);
+        assert_eq!(from_api.selected, "turbo");
+        let api_vals: Vec<&str> = from_api.options.iter().map(|o| o.value.as_str()).collect();
+        assert_eq!(api_vals, vec!["default", "low", "ultra", "turbo"]);
+        assert_eq!(from_api.options[2].label, "Ultra");
+        assert_eq!(from_api.options[3].label, "turbo");
+
+        let empty_pref = resolve_effort_options("hexide", "", "", &discovered);
+        assert!(!empty_pref.from_api);
+        assert_eq!(empty_pref.selected, "default");
+        assert_eq!(PROVIDERS.len(), 4);
+        assert_eq!(HOTKEY_SPECS.len(), 8);
+        assert_eq!(provider_display_name("custom"), "Custom provider");
+        assert_eq!(provider_spec("custom").label, "Custom");
     }
 }

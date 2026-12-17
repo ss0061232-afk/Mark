@@ -405,6 +405,31 @@ pub async fn fetch_provider_models(
     Ok(parse_models_response(&val))
 }
 
+pub fn format_models_sync_hint(
+    model_count: usize,
+    model: &str,
+    from_api: bool,
+    quiet: bool,
+    failed: bool,
+) -> String {
+    if failed {
+        if quiet {
+            String::new()
+        } else {
+            "Could not reach /models — using built-in effort options".into()
+        }
+    } else if from_api {
+        format!(
+            "Synced {model_count} models · API efforts loaded for {}",
+            model.trim()
+        )
+    } else if !quiet {
+        format!("Synced {model_count} models · Using built-in effort options")
+    } else {
+        String::new()
+    }
+}
+
 async fn stream_request(
     app: &AppHandle,
     my_gen: u64,
@@ -633,5 +658,23 @@ mod tests {
 
         let plain = format_http_error(502, None, None, "  bad gateway  ");
         assert_eq!(plain, "HTTP 502: bad gateway");
+    }
+
+    #[test]
+    fn formats_models_sync_hints_for_all_states() {
+        assert_eq!(format_models_sync_hint(3, "m", false, true, true), "");
+        assert_eq!(
+            format_models_sync_hint(0, "m", false, false, true),
+            "Could not reach /models — using built-in effort options"
+        );
+        assert_eq!(
+            format_models_sync_hint(5, " deepseek-v4.1 ", true, true, false),
+            "Synced 5 models · API efforts loaded for deepseek-v4.1"
+        );
+        assert_eq!(
+            format_models_sync_hint(5, "m", false, false, false),
+            "Synced 5 models · Using built-in effort options"
+        );
+        assert_eq!(format_models_sync_hint(5, "m", false, true, false), "");
     }
 }

@@ -469,12 +469,6 @@ kbd {
   font-size: 0.75rem;
 }
 
-.status-ok {
-  border: 1px solid rgba(52, 211, 153, 0.4);
-  background: rgba(6, 78, 59, 0.6);
-  color: #a7f3d0;
-}
-
 .status-err {
   border: 1px solid rgba(251, 113, 133, 0.4);
   background: rgba(76, 5, 25, 0.6);

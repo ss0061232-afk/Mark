@@ -63,12 +63,7 @@
           <h1 id="settings-heading" class="settings-title">Settings</h1>
           <div class="field">
             <label for="provider">Provider</label>
-            <select id="provider" name="provider">
-              <option value="hexide">Hexide</option>
-              <option value="eide">eide.pro</option>
-              <option value="coarena">CoArena</option>
-              <option value="custom">Custom (OpenAI-compatible)</option>
-            </select>
+            <select id="provider" name="provider"></select>
           </div>
 
           <div class="field">
@@ -104,16 +99,7 @@
               <label for="reasoning-effort">Reasoning Effort</label>
               <button id="sync-efforts-btn" type="button" class="link-btn">Sync from API</button>
             </div>
-            <select id="reasoning-effort" name="reasoningEffort">
-              <option value="default">Default (server/model default)</option>
-              <option value="none">None (no thinking)</option>
-              <option value="minimal">Minimal</option>
-              <option value="low">Low</option>
-              <option value="medium">Medium</option>
-              <option value="high">High</option>
-              <option value="xhigh">Extra High (xhigh)</option>
-              <option value="max">Max</option>
-            </select>
+            <select id="reasoning-effort" name="reasoningEffort"></select>
             <p id="effort-hint" role="status" class="field-hint" hidden></p>
           </div>
 
@@ -132,40 +118,7 @@
 
           <fieldset class="hotkeys-box">
             <legend>Global Hotkeys</legend>
-            <div class="hotkeys-grid">
-              <div>
-                <label for="hk-captureFull">Full Monitor Capture</label>
-                <input id="hk-captureFull" name="captureFull" type="text" spellcheck="false" autocapitalize="none" autocorrect="off" />
-              </div>
-              <div>
-                <label for="hk-captureSnip">Region Snip</label>
-                <input id="hk-captureSnip" name="captureSnip" type="text" spellcheck="false" autocapitalize="none" autocorrect="off" />
-              </div>
-              <div>
-                <label for="hk-toggleVisibility">Show / Hide</label>
-                <input id="hk-toggleVisibility" name="toggleVisibility" type="text" spellcheck="false" autocapitalize="none" autocorrect="off" />
-              </div>
-              <div>
-                <label for="hk-toggleMode">Toggle Mode</label>
-                <input id="hk-toggleMode" name="toggleMode" type="text" spellcheck="false" autocapitalize="none" autocorrect="off" />
-              </div>
-              <div>
-                <label for="hk-scrollUp">Scroll Up</label>
-                <input id="hk-scrollUp" name="scrollUp" type="text" spellcheck="false" autocapitalize="none" autocorrect="off" />
-              </div>
-              <div>
-                <label for="hk-scrollDown">Scroll Down</label>
-                <input id="hk-scrollDown" name="scrollDown" type="text" spellcheck="false" autocapitalize="none" autocorrect="off" />
-              </div>
-              <div>
-                <label for="hk-cancelClear">Cancel / Clear</label>
-                <input id="hk-cancelClear" name="cancelClear" type="text" spellcheck="false" autocapitalize="none" autocorrect="off" />
-              </div>
-              <div>
-                <label for="hk-toggleTray">Show / Hide Tray</label>
-                <input id="hk-toggleTray" name="toggleTray" type="text" spellcheck="false" autocapitalize="none" autocorrect="off" />
-              </div>
-            </div>
+            <div id="hotkeys-grid" class="hotkeys-grid"></div>
           </fieldset>
 
           <p id="settings-status" role="status" class="status-msg" hidden></p>

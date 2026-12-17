@@ -5,12 +5,12 @@ Portable Windows stealth AI visual overlay (`C:\Mark`). Single-binary Tauri v2 +
 ## Architecture
 
 - **Entry & App State**: [src-tauri/src/main.rs](src-tauri/src/main.rs) -> [src-tauri/src/lib.rs](src-tauri/src/lib.rs)
-  - `AppState`: `settings` (`Mutex<Settings>`), `interactive` (`AtomicBool`, starts `false` = Stealth), `active_stream` (`AbortHandle`), `stream_gen` (`AtomicU64`), `snip_escape_registered` (`AtomicBool`), `tray_visible` (`AtomicBool`, starts `true`).
+  - `AppState`: `settings` (`Mutex<Settings>`), `interactive` (`AtomicBool`, starts `false` = Stealth), `active_stream` (`AbortHandle`), `stream_gen` (`AtomicU64`), `snip_escape_registered` (`AtomicBool`), `tray_visible` (`AtomicBool`, starts `true`), `discovered_efforts` (`Mutex<HashMap<String, Vec<String>>>`), `sync_gen` (`AtomicU64`).
   - Global hotkeys (`Ctrl+Alt+S` full capture, `Ctrl+Alt+A` region snip, `Ctrl+Alt+H` show/hide, `Ctrl+Alt+I` stealth/interactive mode, `Ctrl+Alt+Up/Down` scroll, `Ctrl+Alt+X` cancel/clear, `Ctrl+Alt+T` show/hide tray icon) + tray icon (`Show / Hide`, `Toggle Stealth / Interactive`, `Hide Tray Icon`, `Quit`).
-  - IPC commands: `load_settings`, `save_settings`, `get_api_key`, `save_api_key`, `fetch_provider_models`, `cancel_stream`, `toggle_interactive_mode`, `open_external_url`.
+  - IPC commands: `get_ui_bootstrap`, `load_settings`, `save_settings`, `get_api_key`, `save_api_key`, `resolve_effort_options`, `fetch_provider_models`, `copy_text`, `cancel_stream`, `toggle_interactive_mode`, `open_external_url`.
   - Events emitted to `"main"`: `ai-start`, `ai-html`, `ai-done`, `ai-error`, `mode-changed`, `scroll-overlay`.
 - **Win32 Stealth Window**: [src-tauri/src/stealth.rs](src-tauri/src/stealth.rs)
-  - Manages `"main"` via direct Win32 calls (`GWL_EXSTYLE`, `ShowWindow(SW_HIDE / SW_SHOWNOACTIVATE)`, `SetForegroundWindow`, `SetWindowDisplayAffinity(..., 0x11)` = `WDA_EXCLUDEFROMCAPTURE`).
+  - Manages `"main"` via direct Win32 calls (`GWL_EXSTYLE`, `ShowWindow(SW_HIDE / SW_SHOWNOACTIVATE)`, `SetForegroundWindow`, `SetWindowDisplayAffinity(..., 0x11)` = `WDA_EXCLUDEFROMCAPTURE`) and native UTF-16 Win32 clipboard writes (`copy_text_to_clipboard`).
   - Stealth mode sets `WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT` and clears `WS_EX_APPWINDOW`.
 - **Native Win32 Region Snip**: [src-tauri/src/snip.rs](src-tauri/src/snip.rs)
   - Spawns a dedicated OS thread (`mark-snip`) running a raw Win32 GDI `WS_POPUP` overlay (`MarkNativeSnipOverlay`) with `WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE` and `WDA_EXCLUDEFROMCAPTURE`.
@@ -26,7 +26,7 @@ Portable Windows stealth AI visual overlay (`C:\Mark`). Single-binary Tauri v2 +
   - `pulldown-cmark` 0.13 (`ENABLE_TABLES | ENABLE_STRIKETHROUGH | ENABLE_TASKLISTS | ENABLE_MATH`) + `syntect` 5 (`base16-ocean.dark`).
   - Converts `\(...\)` / `\[...\]` outside code spans/fences to `$...$` / `$$...$$`, emits `<span class="math-inline" data-tex="...">` / `<div class="math-display" data-tex="...">`, escapes raw HTML (`Event::Text`), and strips unsafe link schemes (`javascript:` -> `#`).
 - **Settings & Secrets**: [src-tauri/src/settings.rs](src-tauri/src/settings.rs)
-  - Portable `settings.json` next to the running `.exe` (atomic `.tmp` write + rename). Providers: `Hexide` / `eide.pro` / `CoArena` / `Custom`; defaults: `https://gateway.hexide.fun/v1`, model `deepseek-v4.1-flash-1214`, `reasoningEffort: "default"`, `opacity: 0.82` (`0.40..=0.95`).
+  - Portable `settings.json` next to the running `.exe` (atomic `.tmp` write + rename). Provider presets (`Hexide` / `eide.pro` / `CoArena` / `Custom`), effort label/option resolution, and hotkey UI specs live in `settings.rs`; defaults: `https://gateway.hexide.fun/v1`, model `deepseek-v4.1-flash-1214`, `reasoningEffort: "default"`, `opacity: 0.82` (`0.40..=0.95`).
   - API keys stored only in Windows Credential Manager via `keyring` (`service: "mark-ai-overlay"`, per-provider user entries: `hexide-api-key`, `eide-api-key`, `coarena-api-key`, `custom-api-key`).
 - **Static Embedded UI**: [ui/index.html](ui/index.html), [ui/style.css](ui/style.css), [ui/app.js](ui/app.js), [ui/vendor/katex/](ui/vendor/katex/)
   - Bundled directly via `tauri` `custom-protocol` (`frontendDist: "../ui"` in [src-tauri/tauri.conf.json](src-tauri/tauri.conf.json)). Uses `window.__TAURI__.core.invoke` / `event.listen` and offline KaTeX (`katex.min.js`, `katex.min.css`, 20 `.woff2` fonts).
