@@ -5,9 +5,9 @@ Portable Windows stealth AI visual overlay (`C:\Mark`). Single-binary Tauri v2 +
 ## Architecture
 
 - **Entry & App State**: [src-tauri/src/main.rs](src-tauri/src/main.rs) -> [src-tauri/src/lib.rs](src-tauri/src/lib.rs)
-  - `AppState`: `settings` (`Mutex<Settings>`), `interactive` (`AtomicBool`, starts `false` = Stealth), `active_stream` (`AbortHandle`), `stream_gen` (`AtomicU64`), `snip_escape_registered` (`AtomicBool`).
-  - Global hotkeys (`Ctrl+Alt+S` full capture, `Ctrl+Alt+A` region snip, `Ctrl+Alt+H` show/hide, `Ctrl+Alt+I` stealth/interactive mode, `Ctrl+Alt+Up/Down` scroll, `Ctrl+Alt+X` cancel/clear) + tray icon (`Show / Hide`, `Toggle Stealth / Interactive`, `Quit`).
-  - IPC commands: `load_settings`, `save_settings`, `get_api_key`, `save_api_key`, `cancel_stream`, `toggle_interactive_mode`.
+  - `AppState`: `settings` (`Mutex<Settings>`), `interactive` (`AtomicBool`, starts `false` = Stealth), `active_stream` (`AbortHandle`), `stream_gen` (`AtomicU64`), `snip_escape_registered` (`AtomicBool`), `tray_visible` (`AtomicBool`, starts `true`).
+  - Global hotkeys (`Ctrl+Alt+S` full capture, `Ctrl+Alt+A` region snip, `Ctrl+Alt+H` show/hide, `Ctrl+Alt+I` stealth/interactive mode, `Ctrl+Alt+Up/Down` scroll, `Ctrl+Alt+X` cancel/clear, `Ctrl+Alt+T` show/hide tray icon) + tray icon (`Show / Hide`, `Toggle Stealth / Interactive`, `Hide Tray Icon`, `Quit`).
+  - IPC commands: `load_settings`, `save_settings`, `get_api_key`, `save_api_key`, `fetch_provider_models`, `cancel_stream`, `toggle_interactive_mode`, `open_external_url`.
   - Events emitted to `"main"`: `ai-start`, `ai-html`, `ai-done`, `ai-error`, `mode-changed`, `scroll-overlay`.
 - **Win32 Stealth Window**: [src-tauri/src/stealth.rs](src-tauri/src/stealth.rs)
   - Manages `"main"` via direct Win32 calls (`GWL_EXSTYLE`, `ShowWindow(SW_HIDE / SW_SHOWNOACTIVATE)`, `SetForegroundWindow`, `SetWindowDisplayAffinity(..., 0x11)` = `WDA_EXCLUDEFROMCAPTURE`).
@@ -26,8 +26,8 @@ Portable Windows stealth AI visual overlay (`C:\Mark`). Single-binary Tauri v2 +
   - `pulldown-cmark` 0.13 (`ENABLE_TABLES | ENABLE_STRIKETHROUGH | ENABLE_TASKLISTS | ENABLE_MATH`) + `syntect` 5 (`base16-ocean.dark`).
   - Converts `\(...\)` / `\[...\]` outside code spans/fences to `$...$` / `$$...$$`, emits `<span class="math-inline" data-tex="...">` / `<div class="math-display" data-tex="...">`, escapes raw HTML (`Event::Text`), and strips unsafe link schemes (`javascript:` -> `#`).
 - **Settings & Secrets**: [src-tauri/src/settings.rs](src-tauri/src/settings.rs)
-  - Portable `settings.json` next to the running `.exe` (atomic `.tmp` write + rename). Defaults: `https://coarena.ai/api/v1`, model `deepseek-v4-1-flash-1017`, `reasoningEffort: "default"`, `opacity: 0.82` (`0.40..=0.95`).
-  - API key stored only in Windows Credential Manager via `keyring` (`service: "mark-ai-overlay"`, `user: "coarena-api-key"`).
+  - Portable `settings.json` next to the running `.exe` (atomic `.tmp` write + rename). Providers: `Hexide` / `eide.pro` / `CoArena` / `Custom`; defaults: `https://gateway.hexide.fun/v1`, model `deepseek-v4.1-flash-1214`, `reasoningEffort: "default"`, `opacity: 0.82` (`0.40..=0.95`).
+  - API keys stored only in Windows Credential Manager via `keyring` (`service: "mark-ai-overlay"`, per-provider user entries: `hexide-api-key`, `eide-api-key`, `coarena-api-key`, `custom-api-key`).
 - **Static Embedded UI**: [ui/index.html](ui/index.html), [ui/style.css](ui/style.css), [ui/app.js](ui/app.js), [ui/vendor/katex/](ui/vendor/katex/)
   - Bundled directly via `tauri` `custom-protocol` (`frontendDist: "../ui"` in [src-tauri/tauri.conf.json](src-tauri/tauri.conf.json)). Uses `window.__TAURI__.core.invoke` / `event.listen` and offline KaTeX (`katex.min.js`, `katex.min.css`, 20 `.woff2` fonts).
 - **Capabilities & Release Gating**: [src-tauri/build.rs](src-tauri/build.rs), [src-tauri/capabilities/default.json](src-tauri/capabilities/default.json), [src-tauri/capabilities/dev/mcp-bridge.json](src-tauri/capabilities/dev/mcp-bridge.json)

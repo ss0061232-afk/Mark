@@ -15,12 +15,15 @@ use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, Shortcut, ShortcutState};
 use tokio::task::AbortHandle;
 
+const TRAY_ID: &str = "mark-tray";
+
 pub struct AppState {
     pub settings: Mutex<Settings>,
     pub interactive: AtomicBool,
     pub active_stream: Mutex<Option<AbortHandle>>,
     pub stream_gen: AtomicU64,
     pub snip_escape_registered: AtomicBool,
+    pub tray_visible: AtomicBool,
 }
 
 pub fn normalize_shortcut(raw: &str) -> String {
@@ -88,6 +91,23 @@ fn toggle_main_visibility(app: &AppHandle) {
     }
 }
 
+fn set_tray_visibility(app: &AppHandle, visible: bool) -> Result<bool, String> {
+    let tray = app
+        .tray_by_id(TRAY_ID)
+        .ok_or_else(|| "tray icon not found".to_string())?;
+    tray.set_visible(visible)
+        .map_err(|e| format!("set tray visibility failed: {e}"))?;
+    app.state::<AppState>()
+        .tray_visible
+        .store(visible, Ordering::SeqCst);
+    Ok(visible)
+}
+
+fn toggle_tray_visibility(app: &AppHandle) -> Result<bool, String> {
+    let next = !app.state::<AppState>().tray_visible.load(Ordering::SeqCst);
+    set_tray_visibility(app, next)
+}
+
 fn toggle_mode_inner(app: &AppHandle) -> Result<String, String> {
     let state = app.state::<AppState>();
     let prev = state.interactive.load(Ordering::SeqCst);
@@ -141,6 +161,7 @@ fn register_shortcuts(app: &AppHandle, hotkeys: &HotkeyConfig) -> Result<(), Str
     let s_up = parse_shortcut(&hotkeys.scroll_up, "Scroll Up")?;
     let s_down = parse_shortcut(&hotkeys.scroll_down, "Scroll Down")?;
     let s_cancel = parse_shortcut(&hotkeys.cancel_clear, "Cancel / Clear")?;
+    let s_tray = parse_shortcut(&hotkeys.toggle_tray, "Show / Hide Tray")?;
 
     let gs = app.global_shortcut();
     gs.unregister_all()
@@ -198,6 +219,13 @@ fn register_shortcuts(app: &AppHandle, hotkeys: &HotkeyConfig) -> Result<(), Str
         }
     })
     .map_err(|e| format!("register Cancel / Clear failed: {e}"))?;
+
+    gs.on_shortcut(s_tray, |app, _, event| {
+        if event.state == ShortcutState::Pressed {
+            let _ = toggle_tray_visibility(app);
+        }
+    })
+    .map_err(|e| format!("register Show / Hide Tray failed: {e}"))?;
 
     Ok(())
 }
@@ -336,6 +364,7 @@ pub fn run() {
             active_stream: Mutex::new(None),
             stream_gen: AtomicU64::new(0),
             snip_escape_registered: AtomicBool::new(false),
+            tray_visible: AtomicBool::new(true),
         })
         .plugin(tauri_plugin_global_shortcut::Builder::new().build());
 
@@ -370,12 +399,14 @@ pub fn run() {
             let toggle_mode =
                 MenuItemBuilder::with_id("toggle_mode", "Toggle Stealth / Interactive")
                     .build(app)?;
+            let hide_tray =
+                MenuItemBuilder::with_id("hide_tray", "Hide Tray Icon").build(app)?;
             let quit = MenuItemBuilder::with_id("quit", "Quit").build(app)?;
             let menu = MenuBuilder::new(app)
-                .items(&[&show_hide, &toggle_mode, &quit])
+                .items(&[&show_hide, &toggle_mode, &hide_tray, &quit])
                 .build()?;
 
-            let mut tray_builder = TrayIconBuilder::with_id("mark-tray")
+            let mut tray_builder = TrayIconBuilder::with_id(TRAY_ID)
                 .menu(&menu)
                 .tooltip("Mark")
                 .show_menu_on_left_click(false)
@@ -383,6 +414,9 @@ pub fn run() {
                     "show_hide" => toggle_main_visibility(app),
                     "toggle_mode" => {
                         let _ = toggle_mode_inner(app);
+                    }
+                    "hide_tray" => {
+                        let _ = set_tray_visibility(app, false);
                     }
                     "quit" => app.exit(0),
                     _ => {}
@@ -439,6 +473,7 @@ mod tests {
     #[test]
     fn default_hotkeys_parse_cleanly() {
         let cfg = HotkeyConfig::default();
+        let mut seen = std::collections::HashSet::new();
         for (name, key) in [
             ("capture_full", &cfg.capture_full),
             ("capture_snip", &cfg.capture_snip),
@@ -447,9 +482,12 @@ mod tests {
             ("scroll_up", &cfg.scroll_up),
             ("scroll_down", &cfg.scroll_down),
             ("cancel_clear", &cfg.cancel_clear),
+            ("toggle_tray", &cfg.toggle_tray),
         ] {
-            parse_shortcut(key, name).unwrap();
+            let parsed = parse_shortcut(key, name).unwrap();
+            seen.insert(parsed.id());
         }
+        assert_eq!(seen.len(), 8);
     }
 
     #[test]

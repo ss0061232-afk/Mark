@@ -31,6 +31,7 @@ pub struct HotkeyConfig {
     pub scroll_up: String,
     pub scroll_down: String,
     pub cancel_clear: String,
+    pub toggle_tray: String,
 }
 
 impl Default for HotkeyConfig {
@@ -43,6 +44,7 @@ impl Default for HotkeyConfig {
             scroll_up: "Ctrl+Alt+Up".into(),
             scroll_down: "Ctrl+Alt+Down".into(),
             cancel_clear: "Ctrl+Alt+X".into(),
+            toggle_tray: "Ctrl+Alt+T".into(),
         }
     }
 }
@@ -293,10 +295,24 @@ mod tests {
         assert_eq!(saved.opacity, 0.40);
         assert_eq!(saved.base_url, "https://api.eide.pro/v1");
         assert_eq!(saved.reasoning_effort, "xhigh");
+        assert_eq!(saved.hotkeys.toggle_tray, "Ctrl+Alt+T");
         assert!(!dir.join("settings.json.tmp").exists());
 
         let loaded = load_from_path(&path);
         assert_eq!(loaded, saved);
+
+        let mut custom_hk = saved.hotkeys.clone();
+        custom_hk.toggle_tray = "Ctrl+Alt+Y".into();
+        let custom_saved = save_to_path(
+            &path,
+            &Settings {
+                hotkeys: custom_hk,
+                ..saved.clone()
+            },
+        )
+        .unwrap();
+        assert_eq!(custom_saved.hotkeys.toggle_tray, "Ctrl+Alt+Y");
+        assert_eq!(load_from_path(&path).hotkeys.toggle_tray, "Ctrl+Alt+Y");
 
         for effort in ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"] {
             assert_eq!(normalize_reasoning_effort(&effort.to_ascii_uppercase()), effort);
@@ -335,6 +351,18 @@ mod tests {
         assert_eq!(loaded.model, "deepseek-v4.1-flash-1214");
         assert_eq!(loaded.reasoning_effort, "default");
         assert_eq!(loaded.hotkeys.capture_full, "Ctrl+Alt+S");
+        assert_eq!(loaded.hotkeys.toggle_tray, "Ctrl+Alt+T");
+
+        let legacy_hk_path = dir.join("legacy_hk.json");
+        fs::write(
+            &legacy_hk_path,
+            r#"{"hotkeys": {"captureFull": "Ctrl+Alt+S", "cancelClear": "Ctrl+Alt+X"}}"#,
+        )
+        .unwrap();
+        let legacy_hk = load_from_path(&legacy_hk_path);
+        assert_eq!(legacy_hk.hotkeys.capture_full, "Ctrl+Alt+S");
+        assert_eq!(legacy_hk.hotkeys.cancel_clear, "Ctrl+Alt+X");
+        assert_eq!(legacy_hk.hotkeys.toggle_tray, "Ctrl+Alt+T");
 
         let legacy_path = dir.join("legacy.json");
         fs::write(&legacy_path, r#"{"baseUrl": "https://coarena.ai/api/v1"}"#).unwrap();

@@ -51,6 +51,7 @@
     "scrollUp",
     "scrollDown",
     "cancelClear",
+    "toggleTray",
   ];
 
   let settings = {
@@ -68,6 +69,7 @@
       scrollUp: "Ctrl+Alt+Up",
       scrollDown: "Ctrl+Alt+Down",
       cancelClear: "Ctrl+Alt+X",
+      toggleTray: "Ctrl+Alt+T",
     },
   };
 
@@ -152,6 +154,7 @@
     document.getElementById("foot-snip").textContent = `${hk.captureSnip} Snip`;
     document.getElementById("foot-mode").textContent = `${hk.toggleMode} Mode`;
     document.getElementById("foot-hide").textContent = `${hk.toggleVisibility} Hide`;
+    document.getElementById("foot-tray").textContent = `${hk.toggleTray} Tray`;
     document.getElementById("foot-clear").textContent = `${hk.cancelClear} Clear`;
   }
 
