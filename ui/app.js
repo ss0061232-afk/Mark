@@ -15,6 +15,9 @@
   let lastCopyMsg = "";
   let keyReqGen = 0;
   let effortReqGen = 0;
+  let activeSyncs = 0;
+  let pendingHtml = null;
+  let htmlRafId = 0;
   const copyTimers = new WeakMap();
 
   const MARKDOWN_SANITIZER = {
@@ -149,7 +152,7 @@
   function applyProviderChrome(providerId) {
     const info = providerById[providerId] || providers[0];
     if (!info) return;
-    apiKeyLabel.textContent = `${info.label} API Key (Windows Credential Manager)`;
+    apiKeyLabel.textContent = info.keyLabel;
     apiKeyInput.placeholder = info.keyPlaceholder;
   }
 
@@ -201,6 +204,7 @@
   async function syncProviderModels({ quiet }) {
     const requestedModel = modelInput.value.trim();
     const activeProvider = providerSelect.value;
+    activeSyncs += 1;
     syncEffortsBtn.disabled = true;
     syncEffortsBtn.textContent = "Syncing...";
     try {
@@ -229,14 +233,17 @@
 
       effortHint.textContent = res.hint;
       effortHint.hidden = !res.hint;
-    } catch {
+    } catch (err) {
       if (!quiet) {
-        effortHint.textContent = "Could not reach /models — using built-in effort options";
+        effortHint.textContent = String(err);
         effortHint.hidden = false;
       }
     } finally {
-      syncEffortsBtn.disabled = false;
-      syncEffortsBtn.textContent = "Sync from API";
+      activeSyncs -= 1;
+      if (activeSyncs === 0) {
+        syncEffortsBtn.disabled = false;
+        syncEffortsBtn.textContent = "Sync from API";
+      }
     }
   }
 
@@ -268,6 +275,7 @@
     resetApiKeyMask();
     if (open) {
       if (providers.length === 0) await bootstrapReady;
+      if (!showSettings) return;
       populateSettingsForm();
       void loadProviderKey(providerSelect.value);
       void refreshEfforts(
@@ -296,6 +304,31 @@
       const displayMode = el.classList.contains("math-display");
       window.katex.render(tex, el, { displayMode, throwOnError: false });
     }
+  }
+
+  function flushPendingHtml() {
+    if (htmlRafId) {
+      window.cancelAnimationFrame(htmlRafId);
+      htmlRafId = 0;
+    }
+    if (pendingHtml === null) return;
+    const html = pendingHtml;
+    pendingHtml = null;
+    hasOutput = html.length > 0;
+    safeSetHtml(outputEl, html);
+    renderMath(outputEl);
+    syncView();
+    if (pinned) {
+      scrollArea.scrollTop = scrollArea.scrollHeight;
+    }
+  }
+
+  function clearPendingHtml() {
+    if (htmlRafId) {
+      window.cancelAnimationFrame(htmlRafId);
+      htmlRafId = 0;
+    }
+    pendingHtml = null;
   }
 
   function reportCopy(button, ok) {
@@ -536,11 +569,17 @@
       setMode(boot.mode);
       applyHotkeyLabels();
       setShellOpacity(settings.opacity);
+      if (boot.startupError) {
+        hasError = true;
+        errorText.textContent = boot.startupError;
+        syncView();
+      }
     })
     .catch(() => {});
 
   void Promise.all([
     listen("ai-start", () => {
+      clearPendingHtml();
       showSettings = false;
       hasError = false;
       hasOutput = false;
@@ -552,20 +591,18 @@
       syncView();
     }),
     listen("ai-html", (e) => {
-      const html = e.payload || "";
-      hasOutput = html.length > 0;
-      safeSetHtml(outputEl, html);
-      renderMath(outputEl);
-      syncView();
-      if (pinned) {
-        scrollArea.scrollTop = scrollArea.scrollHeight;
+      pendingHtml = e.payload || "";
+      if (!htmlRafId) {
+        htmlRafId = window.requestAnimationFrame(flushPendingHtml);
       }
     }),
     listen("ai-done", () => {
+      flushPendingHtml();
       setStreaming(false);
       syncView();
     }),
     listen("ai-error", (e) => {
+      clearPendingHtml();
       setStreaming(false);
       hasError = true;
       errorText.textContent = e.payload || "Unknown error";

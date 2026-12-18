@@ -3,8 +3,36 @@ use crate::{stealth, AppState};
 use futures_util::StreamExt;
 use serde_json::{json, Value};
 use std::sync::atomic::Ordering;
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager};
+
+static MODELS_CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+static STREAM_CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+
+fn build_pooled_client(connect_secs: u64, read_secs: u64) -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(connect_secs))
+        .read_timeout(Duration::from_secs(read_secs))
+        .pool_idle_timeout(Duration::from_secs(90))
+        .tcp_nodelay(true)
+        .build()
+        .map_err(|e| format!("HTTP client init failed: {e}"))
+}
+
+fn models_http_client() -> Result<&'static reqwest::Client, String> {
+    MODELS_CLIENT
+        .get_or_init(|| build_pooled_client(8, 12))
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
+fn stream_http_client() -> Result<&'static reqwest::Client, String> {
+    STREAM_CLIENT
+        .get_or_init(|| build_pooled_client(15, 60))
+        .as_ref()
+        .map_err(Clone::clone)
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum SseEvent {
@@ -22,17 +50,19 @@ impl SseByteParser {
     pub fn push(&mut self, bytes: &[u8]) -> Vec<SseEvent> {
         self.buf.extend_from_slice(bytes);
         let mut events = Vec::new();
-        while let Some(pos) = self.buf.iter().position(|&b| b == b'\n') {
-            let mut line: Vec<u8> = self.buf.drain(..=pos).collect();
-            if line.last() == Some(&b'\n') {
-                line.pop();
+        let mut start = 0;
+        while let Some(rel) = self.buf[start..].iter().position(|&b| b == b'\n') {
+            let mut end = start + rel;
+            if end > start && self.buf[end - 1] == b'\r' {
+                end -= 1;
             }
-            if line.last() == Some(&b'\r') {
-                line.pop();
-            }
-            if let Some(ev) = parse_sse_line(&line) {
+            if let Some(ev) = parse_sse_line(&self.buf[start..end]) {
                 events.push(ev);
             }
+            start = start + rel + 1;
+        }
+        if start > 0 {
+            self.buf.drain(..start);
         }
         events
     }
@@ -134,8 +164,9 @@ pub fn start_stateless_stream(app: AppHandle, base64_jpeg: String) {
             let _ = app.emit(
                 "ai-error",
                 format!(
-                    "API key missing for {}. Press Ctrl+Alt+I and open Settings to save your API key.",
-                    provider_display_name(&settings.provider)
+                    "API key missing for {}. Press {} and open Settings to save your API key.",
+                    provider_display_name(&settings.provider),
+                    settings.hotkeys.toggle_mode
                 ),
             );
             return;
@@ -360,11 +391,7 @@ pub async fn fetch_provider_models(
     base_url: &str,
     api_key: &str,
 ) -> Result<ProviderModelsInfo, String> {
-    let client = reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(8))
-        .read_timeout(Duration::from_secs(12))
-        .build()
-        .map_err(|e| format!("HTTP client init failed: {e}"))?;
+    let client = models_http_client()?;
 
     let url = format!("{}/models", base_url.trim_end_matches('/'));
     let mut req = client.get(&url);
@@ -437,11 +464,7 @@ async fn stream_request(
     api_key: &str,
     base64_jpeg: String,
 ) -> Result<(), String> {
-    let client = reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(15))
-        .read_timeout(Duration::from_secs(60))
-        .build()
-        .map_err(|e| format!("HTTP client init failed: {e}"))?;
+    let client = stream_http_client()?;
 
     let url = format!("{}/chat/completions", settings.base_url.trim_end_matches('/'));
     let payload = build_chat_payload(settings, &base64_jpeg);
@@ -479,13 +502,15 @@ async fn stream_request(
     let mut stream = resp.bytes_stream();
     let state = app.state::<AppState>();
     let mut full_md = String::new();
-    let mut last_render = Instant::now() - Duration::from_millis(100);
+    let mut last_render: Option<Instant> = None;
+    let mut last_rendered_len: usize = 0;
 
     while let Some(chunk_res) = stream.next().await {
         if state.stream_gen.load(Ordering::SeqCst) != my_gen {
             return Ok(());
         }
         let bytes = chunk_res.map_err(|e| format!("stream read failed: {e}"))?;
+        let mut got_chunk = false;
         for ev in parser.push(&bytes) {
             if state.stream_gen.load(Ordering::SeqCst) != my_gen {
                 return Ok(());
@@ -493,19 +518,27 @@ async fn stream_request(
             match ev {
                 SseEvent::Chunk(text) => {
                     full_md.push_str(&text);
-                    if last_render.elapsed() >= Duration::from_millis(40) {
-                        let _ = app.emit("ai-html", crate::markdown::render_markdown_to_html(&full_md));
-                        last_render = Instant::now();
-                    }
+                    got_chunk = true;
                 }
                 SseEvent::Done => {
-                    if !full_md.is_empty() && state.stream_gen.load(Ordering::SeqCst) == my_gen {
+                    if !full_md.is_empty()
+                        && full_md.len() != last_rendered_len
+                        && state.stream_gen.load(Ordering::SeqCst) == my_gen
+                    {
                         let _ = app.emit("ai-html", crate::markdown::render_markdown_to_html(&full_md));
                     }
                     return Ok(());
                 }
                 SseEvent::Error(msg) => return Err(msg),
             }
+        }
+        if got_chunk
+            && last_render.map_or(true, |t| t.elapsed() >= Duration::from_millis(40))
+            && state.stream_gen.load(Ordering::SeqCst) == my_gen
+        {
+            let _ = app.emit("ai-html", crate::markdown::render_markdown_to_html(&full_md));
+            last_rendered_len = full_md.len();
+            last_render = Some(Instant::now());
         }
     }
 
@@ -522,7 +555,10 @@ async fn stream_request(
         }
     }
 
-    if !full_md.is_empty() && state.stream_gen.load(Ordering::SeqCst) == my_gen {
+    if !full_md.is_empty()
+        && full_md.len() != last_rendered_len
+        && state.stream_gen.load(Ordering::SeqCst) == my_gen
+    {
         let _ = app.emit("ai-html", crate::markdown::render_markdown_to_html(&full_md));
     }
 
@@ -676,5 +712,22 @@ mod tests {
             "Synced 5 models · Using built-in effort options"
         );
         assert_eq!(format_models_sync_hint(5, "m", false, true, false), "");
+    }
+
+    #[test]
+    fn sse_parser_handles_multi_line_packet_and_residual_flush() {
+        let mut parser = SseByteParser::default();
+        let packet = concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"A\"}}]}\r\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"B\"}}]}\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"C\"}}]}"
+        );
+        let first = parser.push(packet.as_bytes());
+        assert_eq!(
+            first,
+            vec![SseEvent::Chunk("A".into()), SseEvent::Chunk("B".into())]
+        );
+        let tail = parser.finish();
+        assert_eq!(tail, vec![SseEvent::Chunk("C".into())]);
     }
 }

@@ -10,19 +10,29 @@ pub fn normalized_rect(ax: i32, ay: i32, bx: i32, by: i32) -> (i32, i32, i32, i3
     (ax.min(bx), ay.min(by), ax.max(bx), ay.max(by))
 }
 
-pub fn rgba_to_bgra_pair(rgba: &[u8]) -> (Vec<u8>, Vec<u8>) {
-    let mut bright = Vec::with_capacity(rgba.len());
-    let mut dim = Vec::with_capacity(rgba.len());
-    for px in rgba.chunks_exact(4) {
-        let (r, g, b) = (px[0], px[1], px[2]);
-        bright.extend_from_slice(&[b, g, r, 255]);
-        dim.extend_from_slice(&[
-            ((b as u16 * 135) >> 8) as u8,
-            ((g as u16 * 135) >> 8) as u8,
-            ((r as u16 * 135) >> 8) as u8,
-            255,
-        ]);
+pub fn write_bgra_pair_into(rgba: &[u8], bright: &mut [u8], dim: &mut [u8]) {
+    for ((src, b_dst), d_dst) in rgba
+        .chunks_exact(4)
+        .zip(bright.chunks_exact_mut(4))
+        .zip(dim.chunks_exact_mut(4))
+    {
+        let (r, g, b) = (src[0], src[1], src[2]);
+        b_dst[0] = b;
+        b_dst[1] = g;
+        b_dst[2] = r;
+        b_dst[3] = 255;
+        d_dst[0] = ((b as u16 * 135) >> 8) as u8;
+        d_dst[1] = ((g as u16 * 135) >> 8) as u8;
+        d_dst[2] = ((r as u16 * 135) >> 8) as u8;
+        d_dst[3] = 255;
     }
+}
+
+#[cfg(test)]
+pub fn rgba_to_bgra_pair(rgba: &[u8]) -> (Vec<u8>, Vec<u8>) {
+    let mut bright = vec![0u8; rgba.len()];
+    let mut dim = vec![0u8; rgba.len()];
+    write_bgra_pair_into(rgba, &mut bright, &mut dim);
     (bright, dim)
 }
 
@@ -43,7 +53,7 @@ mod win {
         FrameRect, GetDC, InvalidateRect, ReleaseDC, RoundRect, SelectObject, SetBkMode,
         SetTextColor, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, DT_CALCRECT,
         DT_CENTER, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, HBITMAP, HBRUSH, HDC, HFONT, HGDIOBJ,
-        PAINTSTRUCT, PS_SOLID, SRCCOPY, TRANSPARENT,
+        HPEN, PAINTSTRUCT, PS_SOLID, SRCCOPY, TRANSPARENT,
     };
     use windows::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
@@ -51,11 +61,12 @@ mod win {
         CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetMessageW,
         GetWindowLongPtrW, LoadCursorW, PostMessageW, PostQuitMessage, RegisterClassExW, SetCursor,
         SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage,
-        CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, HMENU, HWND_TOPMOST, IDC_CROSS, MA_NOACTIVATE, MSG,
-        SWP_FRAMECHANGED, SWP_NOACTIVATE, SW_SHOWNOACTIVATE, WINDOW_DISPLAY_AFFINITY,
-        WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_LBUTTONDOWN,
-        WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP,
-        WM_SETCURSOR, WNDCLASSEXW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+        CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, HCURSOR, HMENU, HWND_TOPMOST, IDC_ARROW,
+        MA_NOACTIVATE, MSG, SWP_FRAMECHANGED, SWP_NOACTIVATE, SW_SHOWNOACTIVATE,
+        WINDOW_DISPLAY_AFFINITY, WM_CAPTURECHANGED, WM_CLOSE, WM_DESTROY, WM_DPICHANGED,
+        WM_ERASEBKGND, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_PAINT,
+        WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WNDCLASSEXW, WS_EX_NOACTIVATE,
+        WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
     };
 
     const WDA_EXCLUDEFROMCAPTURE: WINDOW_DISPLAY_AFFINITY = WINDOW_DISPLAY_AFFINITY(0x0000_0011);
@@ -77,6 +88,11 @@ mod win {
         back_bmp: HBITMAP,
         back_old: HGDIOBJ,
         font: HFONT,
+        cursor: HCURSOR,
+        border_brush: HBRUSH,
+        pill_bg_brush: HBRUSH,
+        badge_pen: HPEN,
+        hint_pen: HPEN,
         dragging: bool,
         start_x: i32,
         start_y: i32,
@@ -112,15 +128,36 @@ mod win {
                 if !self.font.is_invalid() {
                     let _ = DeleteObject(self.font);
                 }
+                if !self.border_brush.is_invalid() {
+                    let _ = DeleteObject(self.border_brush);
+                }
+                if !self.pill_bg_brush.is_invalid() {
+                    let _ = DeleteObject(self.pill_bg_brush);
+                }
+                if !self.badge_pen.is_invalid() {
+                    let _ = DeleteObject(self.badge_pen);
+                }
+                if !self.hint_pen.is_invalid() {
+                    let _ = DeleteObject(self.hint_pen);
+                }
             }
         }
     }
 
-    unsafe fn create_bgra_dib(
-        bgra: &[u8],
+    unsafe fn release_dib(dc: HDC, bmp: HBITMAP, old: HGDIOBJ) {
+        if !dc.is_invalid() {
+            let _ = SelectObject(dc, old);
+            if !bmp.is_invalid() {
+                let _ = DeleteObject(bmp);
+            }
+            let _ = DeleteDC(dc);
+        }
+    }
+
+    unsafe fn create_empty_bgra_dib(
         w: i32,
         h: i32,
-    ) -> Result<(HDC, HBITMAP, HGDIOBJ), String> {
+    ) -> Result<(HDC, HBITMAP, HGDIOBJ, *mut u8), String> {
         let dc = CreateCompatibleDC(HDC::default());
         if dc.is_invalid() {
             return Err("CreateCompatibleDC failed".into());
@@ -148,9 +185,8 @@ mod win {
             let _ = DeleteDC(dc);
             return Err("CreateDIBSection returned null buffer".into());
         }
-        ptr::copy_nonoverlapping(bgra.as_ptr(), bits_ptr as *mut u8, bgra.len());
         let old = SelectObject(dc, bmp);
-        Ok((dc, bmp, old))
+        Ok((dc, bmp, old, bits_ptr as *mut u8))
     }
 
     fn loword_i32(lp: LPARAM) -> i32 {
@@ -168,8 +204,8 @@ mod win {
         center_x: Option<i32>,
         left_x: Option<i32>,
         top_y: i32,
-        bg: COLORREF,
-        border: COLORREF,
+        bg_brush: HBRUSH,
+        border_pen: HPEN,
         fg: COLORREF,
         scale: f64,
     ) {
@@ -197,16 +233,12 @@ mod win {
             (None, None) => 0,
         };
 
-        let brush = CreateSolidBrush(bg);
-        let pen = CreatePen(PS_SOLID, 1, border);
-        let old_brush = SelectObject(hdc, brush);
-        let old_pen = SelectObject(hdc, pen);
+        let old_brush = SelectObject(hdc, bg_brush);
+        let old_pen = SelectObject(hdc, border_pen);
         let radius = (10.0 * scale).round() as i32;
         let _ = RoundRect(hdc, x, top_y, x + pill_w, top_y + pill_h, radius, radius);
         let _ = SelectObject(hdc, old_pen);
         let _ = SelectObject(hdc, old_brush);
-        let _ = DeleteObject(pen);
-        let _ = DeleteObject(brush);
 
         let mut draw_rc = RECT {
             left: x,
@@ -257,15 +289,13 @@ mod win {
                         SRCCOPY,
                     );
 
-                    // 0x00F8BD38 is #38BDF8 (Tailwind sky-400) in Win32 COLORREF (0x00BBGGRR).
-                    let border_brush = CreateSolidBrush(COLORREF(0x00F8_BD38));
                     let outer = RECT {
                         left: rx0,
                         top: ry0,
                         right: rx1,
                         bottom: ry1,
                     };
-                    let _ = FrameRect(st.back_dc, &outer, border_brush);
+                    let _ = FrameRect(st.back_dc, &outer, st.border_brush);
                     if rw > 2 && rh > 2 {
                         let inner = RECT {
                             left: rx0 + 1,
@@ -273,9 +303,8 @@ mod win {
                             right: rx1 - 1,
                             bottom: ry1 - 1,
                         };
-                        let _ = FrameRect(st.back_dc, &inner, border_brush);
+                        let _ = FrameRect(st.back_dc, &inner, st.border_brush);
                     }
-                    let _ = DeleteObject(border_brush);
 
                     let label = format!("{rw} \u{00D7} {rh} px");
                     let badge_offset = (28.0 * st.scale).round() as i32;
@@ -292,8 +321,8 @@ mod win {
                         None,
                         Some(badge_x),
                         badge_y,
-                        COLORREF(0x0017_0602),
-                        COLORREF(0x00F8_BD38),
+                        st.pill_bg_brush,
+                        st.badge_pen,
                         COLORREF(0x00FD_D27D),
                         st.scale,
                     );
@@ -308,8 +337,8 @@ mod win {
                 Some(st.img_w / 2),
                 None,
                 hint_y,
-                COLORREF(0x0017_0602),
-                COLORREF(0x0045_3528),
+                st.pill_bg_brush,
+                st.hint_pen,
                 COLORREF(0x00F0_E8E2),
                 st.scale,
             );
@@ -357,8 +386,8 @@ mod win {
             WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
             WM_ERASEBKGND => LRESULT(1),
             WM_SETCURSOR => {
-                if let Ok(cur) = LoadCursorW(HINSTANCE::default(), IDC_CROSS) {
-                    let _ = SetCursor(cur);
+                if !st.cursor.is_invalid() {
+                    let _ = SetCursor(st.cursor);
                 }
                 LRESULT(1)
             }
@@ -484,7 +513,15 @@ mod win {
             return Err("captured monitor image is empty".into());
         }
 
-        let (bright_bgra, dim_bgra) = rgba_to_bgra_pair(pending.image.as_raw());
+        let pixel_bytes = (img_w as usize)
+            .checked_mul(img_h as usize)
+            .and_then(|px| px.checked_mul(4))
+            .ok_or_else(|| "snip dimensions overflow".to_string())?;
+        let rgba = pending.image.as_raw();
+        if rgba.len() < pixel_bytes {
+            return Err("captured monitor buffer smaller than image dimensions".into());
+        }
+        let rgba = &rgba[..pixel_bytes];
         let scale = if pending.scale_factor.is_finite() && pending.scale_factor > 0.0 {
             pending.scale_factor
         } else {
@@ -497,6 +534,8 @@ mod win {
                 .into()
         };
 
+        let cursor = unsafe { LoadCursorW(HINSTANCE::default(), IDC_ARROW).unwrap_or_default() };
+
         let mut state_box = unsafe {
             REGISTER_CLASS.call_once(|| {
                 let wc = WNDCLASSEXW {
@@ -504,7 +543,7 @@ mod win {
                     style: CS_HREDRAW | CS_VREDRAW,
                     lpfnWndProc: Some(snip_wnd_proc),
                     hInstance: hinstance,
-                    hCursor: LoadCursorW(HINSTANCE::default(), IDC_CROSS).unwrap_or_default(),
+                    hCursor: cursor,
                     hbrBackground: HBRUSH::default(),
                     lpszClassName: CLASS_NAME,
                     ..Default::default()
@@ -512,17 +551,19 @@ mod win {
                 let _ = RegisterClassExW(&wc);
             });
 
-            let (dim_dc, dim_bmp, dim_old) = create_bgra_dib(&dim_bgra, img_w, img_h)?;
-            let (bright_dc, bright_bmp, bright_old) =
-                match create_bgra_dib(&bright_bgra, img_w, img_h) {
+            let (dim_dc, dim_bmp, dim_old, dim_ptr) = create_empty_bgra_dib(img_w, img_h)?;
+            let (bright_dc, bright_bmp, bright_old, bright_ptr) =
+                match create_empty_bgra_dib(img_w, img_h) {
                     Ok(res) => res,
                     Err(e) => {
-                        let _ = SelectObject(dim_dc, dim_old);
-                        let _ = DeleteObject(dim_bmp);
-                        let _ = DeleteDC(dim_dc);
+                        release_dib(dim_dc, dim_bmp, dim_old);
                         return Err(e);
                     }
                 };
+
+            let dim_slice = std::slice::from_raw_parts_mut(dim_ptr, pixel_bytes);
+            let bright_slice = std::slice::from_raw_parts_mut(bright_ptr, pixel_bytes);
+            write_bgra_pair_into(rgba, bright_slice, dim_slice);
 
             let screen_dc = GetDC(HWND::default());
             let back_dc = CreateCompatibleDC(screen_dc);
@@ -535,12 +576,8 @@ mod win {
                 if !back_dc.is_invalid() {
                     let _ = DeleteDC(back_dc);
                 }
-                let _ = SelectObject(bright_dc, bright_old);
-                let _ = DeleteObject(bright_bmp);
-                let _ = DeleteDC(bright_dc);
-                let _ = SelectObject(dim_dc, dim_old);
-                let _ = DeleteObject(dim_bmp);
-                let _ = DeleteDC(dim_dc);
+                release_dib(bright_dc, bright_bmp, bright_old);
+                release_dib(dim_dc, dim_bmp, dim_old);
                 return Err("failed to create snip back buffer".into());
             }
             let back_old = SelectObject(back_dc, back_bmp);
@@ -562,6 +599,11 @@ mod win {
                 0,
                 w!("Segoe UI"),
             );
+            // 0x00F8BD38 is #38BDF8 (Tailwind sky-400) in Win32 COLORREF (0x00BBGGRR).
+            let border_brush = CreateSolidBrush(COLORREF(0x00F8_BD38));
+            let pill_bg_brush = CreateSolidBrush(COLORREF(0x0017_0602));
+            let badge_pen = CreatePen(PS_SOLID, 1, COLORREF(0x00F8_BD38));
+            let hint_pen = CreatePen(PS_SOLID, 1, COLORREF(0x0045_3528));
 
             Box::new(SnipState {
                 img_w,
@@ -577,6 +619,11 @@ mod win {
                 back_bmp,
                 back_old,
                 font,
+                cursor,
+                border_brush,
+                pill_bg_brush,
+                badge_pen,
+                hint_pen,
                 dragging: false,
                 start_x: 0,
                 start_y: 0,
@@ -702,5 +749,16 @@ mod tests {
         assert_eq!(bright, vec![40, 100, 200, 255]);
         assert!(dim[0] < bright[0] && dim[1] < bright[1] && dim[2] < bright[2]);
         assert_eq!(dim[3], 255);
+    }
+
+    #[test]
+    fn write_bgra_pair_into_matches_rgba_to_bgra_pair() {
+        let rgba = [12u8, 34, 56, 78, 90, 110, 130, 255];
+        let (exp_bright, exp_dim) = rgba_to_bgra_pair(&rgba);
+        let mut bright = vec![0u8; rgba.len()];
+        let mut dim = vec![0u8; rgba.len()];
+        write_bgra_pair_into(&rgba, &mut bright, &mut dim);
+        assert_eq!(bright, exp_bright);
+        assert_eq!(dim, exp_dim);
     }
 }

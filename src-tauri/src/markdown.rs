@@ -1,5 +1,6 @@
 use pulldown_cmark::html::push_html;
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
+use std::borrow::Cow;
 use std::sync::OnceLock;
 use syntect::easy::HighlightLines;
 use syntect::highlighting::{Theme, ThemeSet};
@@ -22,6 +23,11 @@ fn theme() -> &'static Theme {
             .remove("base16-ocean.dark")
             .unwrap_or_default()
     })
+}
+
+pub fn warm_up() {
+    let _ = syntax_set();
+    let _ = theme();
 }
 
 pub fn escape_html(input: &str) -> String {
@@ -68,7 +74,11 @@ fn fence_marker(trimmed_start: &str) -> Option<(char, usize)> {
     }
 }
 
-pub fn normalize_latex_delimiters(input: &str) -> String {
+pub fn normalize_latex_delimiters(input: &str) -> Cow<'_, str> {
+    if !input.contains('\\') {
+        return Cow::Borrowed(input);
+    }
+
     let mut out = String::with_capacity(input.len());
     let mut fence: Option<(char, usize)> = None;
     let mut inline_ticks: Option<usize> = None;
@@ -143,7 +153,7 @@ pub fn normalize_latex_delimiters(input: &str) -> String {
         }
     }
 
-    out
+    Cow::Owned(out)
 }
 
 fn highlight_code_block(lang: &str, code: &str, block_idx: usize) -> String {
@@ -206,6 +216,7 @@ pub fn render_markdown_to_html(input: &str) -> String {
 
     let mut events = Vec::new();
     let mut in_code_block = false;
+    let mut has_table = false;
     let mut code_lang = String::new();
     let mut code_buf = String::new();
     let mut code_block_idx: usize = 0;
@@ -251,6 +262,7 @@ pub fn render_markdown_to_html(input: &str) -> String {
                 }));
             }
             Event::Start(Tag::Table(align)) => {
+                has_table = true;
                 events.push(Event::Html(
                     r#"<div class="table-wrap overlay-scroll" tabindex="0" role="region" aria-label="Table">"#.into(),
                 ));
@@ -297,9 +309,11 @@ pub fn render_markdown_to_html(input: &str) -> String {
 
     let mut html_out = String::with_capacity(input.len() * 2);
     push_html(&mut html_out, events.into_iter());
-    html_out = html_out
-        .replace("<th>", r#"<th scope="col">"#)
-        .replace("<th style=\"", r#"<th scope="col" style=""#);
+    if has_table {
+        html_out = html_out
+            .replace("<th>", r#"<th scope="col">"#)
+            .replace("<th style=\"", r#"<th scope="col" style=""#);
+    }
     html_out
 }
 
@@ -350,5 +364,13 @@ mod tests {
         assert!(html.contains("<thead>"));
         assert!(html.contains(r#"<th scope="col">"#));
         assert!(html.contains("<tbody>"));
+    }
+
+    #[test]
+    fn normalize_latex_borrows_plain_markdown() {
+        assert!(matches!(
+            normalize_latex_delimiters("plain **markdown** $x$"),
+            Cow::Borrowed(_)
+        ));
     }
 }

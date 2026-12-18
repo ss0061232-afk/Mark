@@ -27,6 +27,7 @@ pub struct AppState {
     pub tray_visible: AtomicBool,
     pub discovered_efforts: Mutex<HashMap<String, Vec<String>>>,
     pub sync_gen: AtomicU64,
+    pub startup_error: Mutex<Option<String>>,
 }
 
 #[derive(serde::Serialize)]
@@ -36,6 +37,7 @@ pub struct UiBootstrap {
     pub providers: &'static [ProviderSpec],
     pub hotkey_specs: &'static [HotkeySpec],
     pub mode: &'static str,
+    pub startup_error: Option<String>,
 }
 
 #[derive(serde::Serialize)]
@@ -131,9 +133,7 @@ fn toggle_tray_visibility(app: &AppHandle) -> Result<bool, String> {
 
 fn toggle_mode_inner(app: &AppHandle) -> Result<String, String> {
     let state = app.state::<AppState>();
-    let prev = state.interactive.load(Ordering::SeqCst);
-    let next = !prev;
-    state.interactive.store(next, Ordering::SeqCst);
+    let next = !state.interactive.load(Ordering::SeqCst);
 
     if let Some(main_win) = app.get_webview_window("main") {
         stealth::apply_mode(&main_win, next)?;
@@ -141,6 +141,7 @@ fn toggle_mode_inner(app: &AppHandle) -> Result<String, String> {
             let _ = stealth::focus_window(&main_win);
         }
     }
+    state.interactive.store(next, Ordering::SeqCst);
     let label = if next { "interactive" } else { "stealth" }.to_string();
     let _ = app.emit("mode-changed", &label);
     Ok(label)
@@ -174,15 +175,105 @@ fn trigger_region_snip(app: &AppHandle) {
     });
 }
 
+#[derive(Clone, Copy)]
+enum ShortcutAction {
+    FullCapture,
+    RegionSnip,
+    ToggleVisibility,
+    ToggleMode,
+    ScrollUp,
+    ScrollDown,
+    CancelClear,
+    ToggleTray,
+}
+
+fn hotkey_entries(hotkeys: &HotkeyConfig) -> [(ShortcutAction, &'static str, &str); 8] {
+    [
+        (ShortcutAction::FullCapture, "Full Capture", &hotkeys.capture_full),
+        (ShortcutAction::RegionSnip, "Region Snip", &hotkeys.capture_snip),
+        (
+            ShortcutAction::ToggleVisibility,
+            "Show / Hide",
+            &hotkeys.toggle_visibility,
+        ),
+        (ShortcutAction::ToggleMode, "Toggle Mode", &hotkeys.toggle_mode),
+        (ShortcutAction::ScrollUp, "Scroll Up", &hotkeys.scroll_up),
+        (ShortcutAction::ScrollDown, "Scroll Down", &hotkeys.scroll_down),
+        (ShortcutAction::CancelClear, "Cancel / Clear", &hotkeys.cancel_clear),
+        (ShortcutAction::ToggleTray, "Show / Hide Tray", &hotkeys.toggle_tray),
+    ]
+}
+
+fn validate_hotkeys(
+    hotkeys: &HotkeyConfig,
+) -> Result<Vec<(ShortcutAction, &'static str, Shortcut)>, String> {
+    let mut parsed = Vec::with_capacity(8);
+    let mut seen: HashMap<u32, &'static str> = HashMap::with_capacity(8);
+    for (action, label, raw) in hotkey_entries(hotkeys) {
+        let shortcut = parse_shortcut(raw, label)?;
+        if let Some(prev) = seen.insert(shortcut.id(), label) {
+            return Err(format!("duplicate shortcut '{raw}' for {label} and {prev}"));
+        }
+        parsed.push((action, label, shortcut));
+    }
+    Ok(parsed)
+}
+
+fn register_one_shortcut(
+    app: &AppHandle,
+    action: ShortcutAction,
+    label: &str,
+    shortcut: Shortcut,
+) -> Result<(), String> {
+    let gs = app.global_shortcut();
+    let res = match action {
+        ShortcutAction::FullCapture => gs.on_shortcut(shortcut, |app, _, event| {
+            if event.state == ShortcutState::Pressed {
+                trigger_full_capture(app);
+            }
+        }),
+        ShortcutAction::RegionSnip => gs.on_shortcut(shortcut, |app, _, event| {
+            if event.state == ShortcutState::Pressed {
+                trigger_region_snip(app);
+            }
+        }),
+        ShortcutAction::ToggleVisibility => gs.on_shortcut(shortcut, |app, _, event| {
+            if event.state == ShortcutState::Pressed {
+                toggle_main_visibility(app);
+            }
+        }),
+        ShortcutAction::ToggleMode => gs.on_shortcut(shortcut, |app, _, event| {
+            if event.state == ShortcutState::Pressed {
+                let _ = toggle_mode_inner(app);
+            }
+        }),
+        ShortcutAction::ScrollUp => gs.on_shortcut(shortcut, |app, _, event| {
+            if event.state == ShortcutState::Pressed {
+                let _ = app.emit("scroll-overlay", "up");
+            }
+        }),
+        ShortcutAction::ScrollDown => gs.on_shortcut(shortcut, |app, _, event| {
+            if event.state == ShortcutState::Pressed {
+                let _ = app.emit("scroll-overlay", "down");
+            }
+        }),
+        ShortcutAction::CancelClear => gs.on_shortcut(shortcut, |app, _, event| {
+            if event.state == ShortcutState::Pressed {
+                snip::cancel_active_snip();
+                ai::cancel_active_stream(app, true);
+            }
+        }),
+        ShortcutAction::ToggleTray => gs.on_shortcut(shortcut, |app, _, event| {
+            if event.state == ShortcutState::Pressed {
+                let _ = toggle_tray_visibility(app);
+            }
+        }),
+    };
+    res.map_err(|e| format!("register {label} failed: {e}"))
+}
+
 fn register_shortcuts(app: &AppHandle, hotkeys: &HotkeyConfig) -> Result<(), String> {
-    let s_full = parse_shortcut(&hotkeys.capture_full, "Full Capture")?;
-    let s_snip = parse_shortcut(&hotkeys.capture_snip, "Region Snip")?;
-    let s_vis = parse_shortcut(&hotkeys.toggle_visibility, "Show / Hide")?;
-    let s_mode = parse_shortcut(&hotkeys.toggle_mode, "Toggle Mode")?;
-    let s_up = parse_shortcut(&hotkeys.scroll_up, "Scroll Up")?;
-    let s_down = parse_shortcut(&hotkeys.scroll_down, "Scroll Down")?;
-    let s_cancel = parse_shortcut(&hotkeys.cancel_clear, "Cancel / Clear")?;
-    let s_tray = parse_shortcut(&hotkeys.toggle_tray, "Show / Hide Tray")?;
+    let parsed = validate_hotkeys(hotkeys)?;
 
     let gs = app.global_shortcut();
     gs.unregister_all()
@@ -191,64 +282,38 @@ fn register_shortcuts(app: &AppHandle, hotkeys: &HotkeyConfig) -> Result<(), Str
         .snip_escape_registered
         .store(false, Ordering::SeqCst);
 
-    gs.on_shortcut(s_full, |app, _, event| {
-        if event.state == ShortcutState::Pressed {
-            trigger_full_capture(app);
-        }
-    })
-    .map_err(|e| format!("register Full Capture failed: {e}"))?;
-
-    gs.on_shortcut(s_snip, |app, _, event| {
-        if event.state == ShortcutState::Pressed {
-            trigger_region_snip(app);
-        }
-    })
-    .map_err(|e| format!("register Region Snip failed: {e}"))?;
-
-    gs.on_shortcut(s_vis, |app, _, event| {
-        if event.state == ShortcutState::Pressed {
-            toggle_main_visibility(app);
-        }
-    })
-    .map_err(|e| format!("register Show / Hide failed: {e}"))?;
-
-    gs.on_shortcut(s_mode, |app, _, event| {
-        if event.state == ShortcutState::Pressed {
-            let _ = toggle_mode_inner(app);
-        }
-    })
-    .map_err(|e| format!("register Toggle Mode failed: {e}"))?;
-
-    gs.on_shortcut(s_up, |app, _, event| {
-        if event.state == ShortcutState::Pressed {
-            let _ = app.emit("scroll-overlay", "up");
-        }
-    })
-    .map_err(|e| format!("register Scroll Up failed: {e}"))?;
-
-    gs.on_shortcut(s_down, |app, _, event| {
-        if event.state == ShortcutState::Pressed {
-            let _ = app.emit("scroll-overlay", "down");
-        }
-    })
-    .map_err(|e| format!("register Scroll Down failed: {e}"))?;
-
-    gs.on_shortcut(s_cancel, |app, _, event| {
-        if event.state == ShortcutState::Pressed {
-            snip::cancel_active_snip();
-            ai::cancel_active_stream(app, true);
-        }
-    })
-    .map_err(|e| format!("register Cancel / Clear failed: {e}"))?;
-
-    gs.on_shortcut(s_tray, |app, _, event| {
-        if event.state == ShortcutState::Pressed {
-            let _ = toggle_tray_visibility(app);
-        }
-    })
-    .map_err(|e| format!("register Show / Hide Tray failed: {e}"))?;
+    for (action, label, shortcut) in parsed {
+        register_one_shortcut(app, action, label, shortcut)?;
+    }
 
     Ok(())
+}
+
+fn register_shortcuts_startup(app: &AppHandle, hotkeys: &HotkeyConfig) -> Option<String> {
+    let mut errors = Vec::new();
+    let gs = app.global_shortcut();
+    if let Err(e) = gs.unregister_all() {
+        errors.push(format!("unregister_all shortcuts failed: {e}"));
+    }
+    app.state::<AppState>()
+        .snip_escape_registered
+        .store(false, Ordering::SeqCst);
+
+    let mut seen: HashMap<u32, &'static str> = HashMap::with_capacity(8);
+    for (action, label, raw) in hotkey_entries(hotkeys) {
+        match parse_shortcut(raw, label) {
+            Ok(shortcut) => {
+                if let Some(prev) = seen.insert(shortcut.id(), label) {
+                    errors.push(format!("duplicate shortcut '{raw}' for {label} and {prev}"));
+                } else if let Err(e) = register_one_shortcut(app, action, label, shortcut) {
+                    errors.push(e);
+                }
+            }
+            Err(e) => errors.push(e),
+        }
+    }
+
+    (!errors.is_empty()).then(|| errors.join("; "))
 }
 
 #[tauri::command]
@@ -263,11 +328,13 @@ fn get_ui_bootstrap(state: tauri::State<'_, AppState>) -> UiBootstrap {
     } else {
         "stealth"
     };
+    let startup_error = state.startup_error.lock().ok().and_then(|e| e.clone());
     UiBootstrap {
         settings,
         providers: settings::PROVIDERS,
         hotkey_specs: settings::HOTKEY_SPECS,
         mode,
+        startup_error,
     }
 }
 
@@ -287,6 +354,10 @@ fn save_settings(
     settings: Settings,
     api_key: Option<String>,
 ) -> Result<Settings, String> {
+    if !settings.base_url.trim().is_empty() {
+        validate_external_url(&settings.base_url)?;
+    }
+
     let old = state
         .settings
         .lock()
@@ -298,14 +369,6 @@ fn save_settings(
         return Err(err);
     }
 
-    if let Some(key) = api_key {
-        let target = settings::normalize_provider(&settings.provider);
-        if let Err(err) = settings::save_api_key_for_provider(&target, &key) {
-            let _ = register_shortcuts(&app, &old.hotkeys);
-            return Err(err);
-        }
-    }
-
     let saved = match settings::save_settings_disk(&settings) {
         Ok(saved) => saved,
         Err(err) => {
@@ -313,8 +376,20 @@ fn save_settings(
             return Err(err);
         }
     };
+
+    if let Some(key) = api_key {
+        if let Err(err) = settings::save_api_key_for_provider(&saved.provider, &key) {
+            let _ = settings::save_settings_disk(&old);
+            let _ = register_shortcuts(&app, &old.hotkeys);
+            return Err(err);
+        }
+    }
+
     if let Ok(mut guard) = state.settings.lock() {
         *guard = saved.clone();
+    }
+    if let Ok(mut err_guard) = state.startup_error.lock() {
+        *err_guard = None;
     }
     Ok(saved)
 }
@@ -533,6 +608,7 @@ pub fn run() {
             tray_visible: AtomicBool::new(true),
             discovered_efforts: Mutex::new(HashMap::new()),
             sync_gen: AtomicU64::new(0),
+            startup_error: Mutex::new(None),
         })
         .plugin(tauri_plugin_global_shortcut::Builder::new().build());
 
@@ -605,9 +681,14 @@ pub fn run() {
             }
             tray_builder.build(app)?;
 
-            if let Err(err) = register_shortcuts(handle, &initial_hotkeys) {
+            if let Some(err) = register_shortcuts_startup(handle, &initial_hotkeys) {
+                if let Ok(mut guard) = handle.state::<AppState>().startup_error.lock() {
+                    *guard = Some(err.clone());
+                }
                 let _ = handle.emit("ai-error", err);
             }
+
+            std::thread::spawn(markdown::warm_up);
 
             Ok(())
         })
@@ -677,5 +758,20 @@ mod tests {
         assert!(validate_external_url("https://example.com/\nline").is_err());
         assert!(validate_external_url("https://").is_err());
         assert!(validate_external_url("https:///only-path").is_err());
+    }
+
+    #[test]
+    fn validate_hotkeys_rejects_duplicates_and_invalid_syntax() {
+        let mut dup = HotkeyConfig::default();
+        dup.toggle_tray = dup.capture_full.clone();
+        let err = validate_hotkeys(&dup).err().unwrap();
+        assert!(err.contains("duplicate shortcut"));
+        assert!(err.contains("Show / Hide Tray"));
+        assert!(err.contains("Full Capture"));
+
+        let mut bad = HotkeyConfig::default();
+        bad.cancel_clear = "NotARealKey+++".into();
+        let err_bad = validate_hotkeys(&bad).err().unwrap();
+        assert!(err_bad.contains("Cancel / Clear"));
     }
 }

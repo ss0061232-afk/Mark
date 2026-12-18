@@ -1,7 +1,7 @@
 use base64::{engine::general_purpose::STANDARD, Engine};
 use image::codecs::jpeg::JpegEncoder;
-use image::imageops::{crop_imm, resize, FilterType};
-use image::{DynamicImage, RgbaImage};
+use image::imageops::{resize, FilterType};
+use image::{RgbImage, RgbaImage};
 use std::io::Cursor;
 use xcap::Monitor;
 
@@ -123,21 +123,53 @@ pub fn clamp_crop_rect(
     Some((x0, y0, cw, ch))
 }
 
-pub fn encode_rgba_to_jpeg_base64(img: RgbaImage) -> Result<String, String> {
-    let resized = if img.width() > MAX_SEND_WIDTH {
-        let target_h = ((img.height() as u64 * MAX_SEND_WIDTH as u64) / img.width() as u64)
-            .max(1) as u32;
-        resize(&img, MAX_SEND_WIDTH, target_h, FilterType::Triangle)
+pub fn rgba_rect_to_rgb(img: &RgbaImage, rx: u32, ry: u32, rw: u32, rh: u32) -> RgbImage {
+    let img_w = img.width();
+    let img_h = img.height();
+    assert!(
+        rx.saturating_add(rw) <= img_w && ry.saturating_add(rh) <= img_h,
+        "crop rect out of bounds"
+    );
+    let raw = img.as_raw();
+    let mut rgb_buf = Vec::with_capacity(rw as usize * rh as usize * 3);
+    if rx == 0 && ry == 0 && rw == img_w && rh == img_h {
+        for px in raw.chunks_exact(4) {
+            rgb_buf.extend_from_slice(&px[..3]);
+        }
     } else {
-        img
+        let stride = img_w as usize * 4;
+        let x_off = rx as usize * 4;
+        let row_bytes = rw as usize * 4;
+        for row in ry..(ry + rh) {
+            let start = row as usize * stride + x_off;
+            for px in raw[start..start + row_bytes].chunks_exact(4) {
+                rgb_buf.extend_from_slice(&px[..3]);
+            }
+        }
+    }
+    RgbImage::from_raw(rw, rh, rgb_buf).expect("RGB buffer matches cropped dimensions")
+}
+
+fn encode_rgb_to_jpeg_base64(rgb: RgbImage) -> Result<String, String> {
+    let resized = if rgb.width() > MAX_SEND_WIDTH {
+        let target_h = ((rgb.height() as u64 * MAX_SEND_WIDTH as u64) / rgb.width() as u64)
+            .max(1) as u32;
+        resize(&rgb, MAX_SEND_WIDTH, target_h, FilterType::Triangle)
+    } else {
+        rgb
     };
 
-    let rgb = DynamicImage::ImageRgba8(resized).to_rgb8();
-    let mut out = Cursor::new(Vec::new());
+    let mut out = Cursor::new(Vec::with_capacity(64 * 1024));
     let encoder = JpegEncoder::new_with_quality(&mut out, JPEG_QUALITY);
-    rgb.write_with_encoder(encoder)
+    resized
+        .write_with_encoder(encoder)
         .map_err(|e| format!("JPEG encode failed: {e}"))?;
     Ok(STANDARD.encode(out.into_inner()))
+}
+
+pub fn encode_rgba_to_jpeg_base64(img: RgbaImage) -> Result<String, String> {
+    let rgb = rgba_rect_to_rgb(&img, 0, 0, img.width(), img.height());
+    encode_rgb_to_jpeg_base64(rgb)
 }
 
 pub fn capture_full_active_monitor_base64() -> Result<String, String> {
@@ -170,8 +202,8 @@ pub fn crop_pending_snip_to_base64(
     )
     .ok_or_else(|| "snip region too small (< 5px)".to_string())?;
 
-    let cropped = crop_imm(&pending.image, cx, cy, cw, ch).to_image();
-    encode_rgba_to_jpeg_base64(cropped)
+    let rgb = rgba_rect_to_rgb(&pending.image, cx, cy, cw, ch);
+    encode_rgb_to_jpeg_base64(rgb)
 }
 
 #[cfg(test)]
@@ -239,5 +271,21 @@ mod tests {
             image::load_from_memory_with_format(&bytes_small, ImageFormat::Jpeg).unwrap();
         assert_eq!(decoded_small.width(), 800);
         assert_eq!(decoded_small.height(), 600);
+    }
+
+    #[test]
+    fn rgba_rect_to_rgb_extracts_subrect_accurately() {
+        let mut img = RgbaImage::new(4, 3);
+        for y in 0..3 {
+            for x in 0..4 {
+                img.put_pixel(x, y, Rgba([(x * 10 + y) as u8, 50, 99, 123]));
+            }
+        }
+        let sub = rgba_rect_to_rgb(&img, 1, 1, 2, 2);
+        assert_eq!(sub.dimensions(), (2, 2));
+        assert_eq!(sub.get_pixel(0, 0).0, [11, 50, 99]);
+        assert_eq!(sub.get_pixel(1, 0).0, [21, 50, 99]);
+        assert_eq!(sub.get_pixel(0, 1).0, [12, 50, 99]);
+        assert_eq!(sub.get_pixel(1, 1).0, [22, 50, 99]);
     }
 }

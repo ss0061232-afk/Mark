@@ -5,7 +5,7 @@ Portable Windows stealth AI visual overlay (`C:\Mark`). Single-binary Tauri v2 +
 ## Architecture
 
 - **Entry & App State**: [src-tauri/src/main.rs](src-tauri/src/main.rs) -> [src-tauri/src/lib.rs](src-tauri/src/lib.rs)
-  - `AppState`: `settings` (`Mutex<Settings>`), `interactive` (`AtomicBool`, starts `false` = Stealth), `active_stream` (`AbortHandle`), `stream_gen` (`AtomicU64`), `snip_escape_registered` (`AtomicBool`), `tray_visible` (`AtomicBool`, starts `true`), `discovered_efforts` (`Mutex<HashMap<String, Vec<String>>>`), `sync_gen` (`AtomicU64`).
+  - `AppState`: `settings` (`Mutex<Settings>`), `interactive` (`AtomicBool`, starts `false` = Stealth), `active_stream` (`AbortHandle`), `stream_gen` (`AtomicU64`), `snip_escape_registered` (`AtomicBool`), `tray_visible` (`AtomicBool`, starts `true`), `discovered_efforts` (`Mutex<HashMap<String, Vec<String>>>`), `sync_gen` (`AtomicU64`), `startup_error` (`Mutex<Option<String>>`).
   - Global hotkeys (`Ctrl+Alt+S` full capture, `Ctrl+Alt+A` region snip, `Ctrl+Alt+H` show/hide, `Ctrl+Alt+I` stealth/interactive mode, `Ctrl+Alt+Up/Down` scroll, `Ctrl+Alt+X` cancel/clear, `Ctrl+Alt+T` show/hide tray icon) + tray icon (`Show / Hide`, `Toggle Stealth / Interactive`, `Hide Tray Icon`, `Quit`).
   - IPC commands: `get_ui_bootstrap`, `load_settings`, `save_settings`, `get_api_key`, `save_api_key`, `resolve_effort_options`, `fetch_provider_models`, `copy_text`, `cancel_stream`, `toggle_interactive_mode`, `open_external_url`.
   - Events emitted to `"main"`: `ai-start`, `ai-html`, `ai-done`, `ai-error`, `mode-changed`, `scroll-overlay`.
@@ -14,16 +14,16 @@ Portable Windows stealth AI visual overlay (`C:\Mark`). Single-binary Tauri v2 +
   - Stealth mode sets `WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_LAYERED | WS_EX_TRANSPARENT` and clears `WS_EX_APPWINDOW`.
 - **Native Win32 Region Snip**: [src-tauri/src/snip.rs](src-tauri/src/snip.rs)
   - Spawns a dedicated OS thread (`mark-snip`) running a raw Win32 GDI `WS_POPUP` overlay (`MarkNativeSnipOverlay`) with `WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE` and `WDA_EXCLUDEFROMCAPTURE`.
-  - Pre-renders bright + dimmed 32bpp DIBs (`rgba_to_bgra_pair`), uses `SW_SHOWNOACTIVATE`, ignores `WM_DPICHANGED` resize, registers temporary global `Escape` while active, and cancels on `Esc` or right-click.
+  - Writes bright + dimmed 32bpp DIBs directly (`write_bgra_pair_into`), uses cached `IDC_ARROW` cursor and GDI brushes/pens, uses `SW_SHOWNOACTIVATE`, ignores `WM_DPICHANGED` resize, registers temporary global `Escape` while active, and cancels on `Esc` or right-click.
 - **Multi-Monitor Capture & Crop**: [src-tauri/src/capture.rs](src-tauri/src/capture.rs)
   - Active monitor lookup via `Monitor::from_point` with `i64` `point_in_rect` fallback (safe for negative coordinates on secondary monitors left/above primary).
-  - Crops via `clamp_crop_rect` (finite guards + rect intersection, no underflow), resizes max width to `1600`px, encodes JPEG (`quality = 85`) -> base64 in RAM.
+  - Crops directly from RGBA to RGB (`rgba_rect_to_rgb`), resizes max width to `1600`px, encodes JPEG (`quality = 85`) -> base64 in RAM.
 - **Stateless AI Streaming & SSE**: [src-tauri/src/ai.rs](src-tauri/src/ai.rs)
-  - Sends single-turn OpenAI-compatible `POST {base_url}/chat/completions` (`stream: true`) with system prompt + user `[text, image_url]` (no history retained).
+  - Reuses shared pooled `reqwest` clients (`models_http_client`, `stream_http_client`) for single-turn OpenAI-compatible `POST {base_url}/chat/completions` (`stream: true`) with system prompt + user `[text, image_url]` (no history retained).
   - Adds `"reasoning_effort"` (`low` / `medium` / `high`) only when not `"default"`.
-  - `SseByteParser` buffers raw bytes until `\n` to preserve split multi-byte UTF-8 sequences; throttles `markdown::render_markdown_to_html` emits (`ai-html`) every `40 ms` plus final emit.
+  - `SseByteParser` parses buffered lines in `O(N)` per chunk while preserving split multi-byte UTF-8 sequences; throttles `markdown::render_markdown_to_html` emits (`ai-html`) every `40 ms` plus deduplicated final emit.
 - **Rust Markdown & Syntax Highlighting**: [src-tauri/src/markdown.rs](src-tauri/src/markdown.rs)
-  - `pulldown-cmark` 0.13 (`ENABLE_TABLES | ENABLE_STRIKETHROUGH | ENABLE_TASKLISTS | ENABLE_MATH`) + `syntect` 5 (`base16-ocean.dark`).
+  - `pulldown-cmark` 0.13 (`ENABLE_TABLES | ENABLE_STRIKETHROUGH | ENABLE_TASKLISTS | ENABLE_MATH`) + `syntect` 5 (`base16-ocean.dark`), warmed up in a background thread at startup (`warm_up`).
   - Converts `\(...\)` / `\[...\]` outside code spans/fences to `$...$` / `$$...$$`, emits `<span class="math-inline" data-tex="...">` / `<div class="math-display" data-tex="...">`, escapes raw HTML (`Event::Text`), and strips unsafe link schemes (`javascript:` -> `#`).
 - **Settings & Secrets**: [src-tauri/src/settings.rs](src-tauri/src/settings.rs)
   - Portable `settings.json` next to the running `.exe` (atomic `.tmp` write + rename). Provider presets (`Hexide` / `eide.pro` / `CoArena` / `Custom`), effort label/option resolution, and hotkey UI specs live in `settings.rs`; defaults: `https://gateway.hexide.fun/v1`, model `deepseek-v4.1-flash-1214`, `reasoningEffort: "default"`, `opacity: 0.82` (`0.40..=0.95`).
@@ -31,7 +31,7 @@ Portable Windows stealth AI visual overlay (`C:\Mark`). Single-binary Tauri v2 +
 - **Static Embedded UI**: [ui/index.html](ui/index.html), [ui/style.css](ui/style.css), [ui/app.js](ui/app.js), [ui/vendor/katex/](ui/vendor/katex/)
   - Bundled directly via `tauri` `custom-protocol` (`frontendDist: "../ui"` in [src-tauri/tauri.conf.json](src-tauri/tauri.conf.json)). Uses `window.__TAURI__.core.invoke` / `event.listen` and offline KaTeX (`katex.min.js`, `katex.min.css`, 20 `.woff2` fonts).
 - **Capabilities & Release Gating**: [src-tauri/build.rs](src-tauri/build.rs), [src-tauri/capabilities/default.json](src-tauri/capabilities/default.json), [src-tauri/capabilities/dev/mcp-bridge.json](src-tauri/capabilities/dev/mcp-bridge.json)
-  - Release profile resolves only `./capabilities/*.json`; debug includes `capabilities/dev/mcp-bridge.json` (`tauri-plugin-mcp-bridge` on port `9223`).
+  - Release profile enables thin LTO, `codegen-units = 1`, symbol stripping, `panic = "abort"`, and resolves only `./capabilities/*.json`; debug includes `capabilities/dev/mcp-bridge.json` (`tauri-plugin-mcp-bridge` on port `9223`).
 
 ## Commands (PowerShell)
 
