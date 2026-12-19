@@ -68,7 +68,7 @@ $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
 # Type and lint check (0 errors, 0 warnings)
 cargo check --manifest-path C:\Mark\src-tauri\Cargo.toml
 
-# Run unit tests (25 tests across ai, capture, markdown, settings, snip, stealth, hotkeys)
+# Run unit tests (26 tests across ai, capture, markdown, settings, snip, stealth, hotkeys)
 cargo test --manifest-path C:\Mark\src-tauri\Cargo.toml
 
 # Build optimized standalone release binary

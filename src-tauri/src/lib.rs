@@ -28,6 +28,7 @@ pub struct AppState {
     pub discovered_efforts: Mutex<HashMap<String, Vec<String>>>,
     pub sync_gen: AtomicU64,
     pub startup_error: Mutex<Option<String>>,
+    pub last_markdown: Mutex<String>,
 }
 
 #[derive(serde::Serialize)]
@@ -37,6 +38,7 @@ pub struct UiBootstrap {
     pub providers: &'static [ProviderSpec],
     pub hotkey_specs: &'static [HotkeySpec],
     pub mode: &'static str,
+    pub has_api_key: bool,
     pub startup_error: Option<String>,
 }
 
@@ -328,12 +330,16 @@ fn get_ui_bootstrap(state: tauri::State<'_, AppState>) -> UiBootstrap {
     } else {
         "stealth"
     };
+    let has_api_key = settings::get_api_key_for_provider(&settings.provider)
+        .map(|k| !k.trim().is_empty())
+        .unwrap_or(false);
     let startup_error = state.startup_error.lock().ok().and_then(|e| e.clone());
     UiBootstrap {
         settings,
         providers: settings::PROVIDERS,
         hotkey_specs: settings::HOTKEY_SPECS,
         mode,
+        has_api_key,
         startup_error,
     }
 }
@@ -550,9 +556,41 @@ fn copy_text(text: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn cancel_stream(app: AppHandle) {
-    ai::cancel_active_stream(&app, false);
-    let _ = app.emit("ai-done", ());
+fn copy_last_response(state: tauri::State<'_, AppState>) -> Result<(), String> {
+    let md = state
+        .last_markdown
+        .lock()
+        .map(|s| s.clone())
+        .map_err(|_| "response buffer unavailable".to_string())?;
+    if md.trim().is_empty() {
+        return Err("nothing to copy".into());
+    }
+    stealth::copy_text_to_clipboard(&md)
+}
+
+#[tauri::command]
+fn trigger_capture_full(app: AppHandle) {
+    trigger_full_capture(&app);
+}
+
+#[tauri::command]
+fn trigger_capture_snip(app: AppHandle) {
+    trigger_region_snip(&app);
+}
+
+#[tauri::command]
+fn default_hotkeys() -> HotkeyConfig {
+    HotkeyConfig::default()
+}
+
+#[tauri::command]
+fn cancel_stream(app: AppHandle, clear: Option<bool>) {
+    if clear.unwrap_or(false) {
+        ai::cancel_active_stream(&app, true);
+    } else {
+        ai::cancel_active_stream(&app, false);
+        let _ = app.emit("ai-done", ());
+    }
 }
 
 #[tauri::command]
@@ -609,6 +647,7 @@ pub fn run() {
             discovered_efforts: Mutex::new(HashMap::new()),
             sync_gen: AtomicU64::new(0),
             startup_error: Mutex::new(None),
+            last_markdown: Mutex::new(String::new()),
         })
         .plugin(tauri_plugin_global_shortcut::Builder::new().build());
 
@@ -701,6 +740,10 @@ pub fn run() {
             resolve_effort_options,
             fetch_provider_models,
             copy_text,
+            copy_last_response,
+            trigger_capture_full,
+            trigger_capture_snip,
+            default_hotkeys,
             cancel_stream,
             toggle_interactive_mode,
             open_external_url,

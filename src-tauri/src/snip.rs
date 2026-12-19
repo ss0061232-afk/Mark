@@ -10,6 +10,30 @@ pub fn normalized_rect(ax: i32, ay: i32, bx: i32, by: i32) -> (i32, i32, i32, i3
     (ax.min(bx), ay.min(by), ax.max(bx), ay.max(by))
 }
 
+#[allow(clippy::too_many_arguments)]
+pub fn place_badge_origin(
+    rx0: i32,
+    ry0: i32,
+    ry1: i32,
+    pill_w: i32,
+    pill_h: i32,
+    img_w: i32,
+    img_h: i32,
+    gap: i32,
+) -> (i32, i32) {
+    let max_x = (img_w - pill_w - gap).max(gap);
+    let max_y = (img_h - pill_h - gap).max(gap);
+    let x = rx0.clamp(gap, max_x);
+    let y = if ry0 - pill_h - gap >= gap {
+        ry0 - pill_h - gap
+    } else if ry1 + gap + pill_h <= img_h - gap {
+        ry1 + gap
+    } else {
+        (ry0 + gap).clamp(gap, max_y)
+    };
+    (x, y)
+}
+
 pub fn write_bgra_pair_into(rgba: &[u8], bright: &mut [u8], dim: &mut [u8]) {
     for ((src, b_dst), d_dst) in rgba
         .chunks_exact(4)
@@ -90,6 +114,7 @@ mod win {
         font: HFONT,
         cursor: HCURSOR,
         border_brush: HBRUSH,
+        corner_brush: HBRUSH,
         pill_bg_brush: HBRUSH,
         badge_pen: HPEN,
         hint_pen: HPEN,
@@ -130,6 +155,9 @@ mod win {
                 }
                 if !self.border_brush.is_invalid() {
                     let _ = DeleteObject(self.border_brush);
+                }
+                if !self.corner_brush.is_invalid() {
+                    let _ = DeleteObject(self.corner_brush);
                 }
                 if !self.pill_bg_brush.is_invalid() {
                     let _ = DeleteObject(self.pill_bg_brush);
@@ -197,22 +225,8 @@ mod win {
         (((lp.0 as usize) >> 16) & 0xFFFF) as u16 as i16 as i32
     }
 
-    unsafe fn draw_pill(
-        hdc: HDC,
-        font: HFONT,
-        text: &str,
-        center_x: Option<i32>,
-        left_x: Option<i32>,
-        top_y: i32,
-        bg_brush: HBRUSH,
-        border_pen: HPEN,
-        fg: COLORREF,
-        scale: f64,
-    ) {
+    unsafe fn measure_pill(hdc: HDC, font: HFONT, text: &str, scale: f64) -> (i32, i32) {
         let old_font = SelectObject(hdc, font);
-        let _ = SetBkMode(hdc, TRANSPARENT);
-        let _ = SetTextColor(hdc, fg);
-
         let mut wide: Vec<u16> = text.encode_utf16().collect();
         let mut text_rc = RECT::default();
         let _ = DrawTextW(
@@ -221,17 +235,40 @@ mod win {
             &mut text_rc,
             DT_CALCRECT | DT_SINGLELINE | DT_NOPREFIX,
         );
-
+        let _ = SelectObject(hdc, old_font);
         let pad_x = (10.0 * scale).round() as i32;
         let pad_y = (4.0 * scale).round() as i32;
-        let pill_w = (text_rc.right - text_rc.left) + pad_x * 2;
-        let pill_h = (text_rc.bottom - text_rc.top) + pad_y * 2;
+        (
+            (text_rc.right - text_rc.left) + pad_x * 2,
+            (text_rc.bottom - text_rc.top) + pad_y * 2,
+        )
+    }
 
-        let x = match (center_x, left_x) {
+    unsafe fn draw_pill(
+        hdc: HDC,
+        font: HFONT,
+        text: &str,
+        center_x: Option<i32>,
+        left_x: Option<i32>,
+        top_y: i32,
+        max_w: i32,
+        bg_brush: HBRUSH,
+        border_pen: HPEN,
+        fg: COLORREF,
+        scale: f64,
+    ) {
+        let (pill_w, pill_h) = measure_pill(hdc, font, text, scale);
+        let old_font = SelectObject(hdc, font);
+        let _ = SetBkMode(hdc, TRANSPARENT);
+        let _ = SetTextColor(hdc, fg);
+
+        let mut wide: Vec<u16> = text.encode_utf16().collect();
+        let raw_x = match (center_x, left_x) {
             (Some(cx), _) => cx - pill_w / 2,
             (None, Some(lx)) => lx,
             (None, None) => 0,
         };
+        let x = raw_x.clamp(0, (max_w - pill_w).max(0));
 
         let old_brush = SelectObject(hdc, bg_brush);
         let old_pen = SelectObject(hdc, border_pen);
@@ -253,6 +290,41 @@ mod win {
             DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
         );
         let _ = SelectObject(hdc, old_font);
+    }
+
+    unsafe fn paint_corner_brackets(
+        hdc: HDC,
+        rx0: i32,
+        ry0: i32,
+        rx1: i32,
+        ry1: i32,
+        scale: f64,
+        brush: HBRUSH,
+    ) {
+        let rw = rx1 - rx0;
+        let rh = ry1 - ry0;
+        if rw < 16 || rh < 16 {
+            return;
+        }
+        let arm = ((12.0 * scale).round() as i32).min(rw / 3).min(rh / 3).max(4);
+        let t = ((2.0 * scale).round() as i32).clamp(2, 3);
+        let rects = [
+            // Top-left
+            RECT { left: rx0, top: ry0, right: rx0 + arm, bottom: ry0 + t },
+            RECT { left: rx0, top: ry0, right: rx0 + t, bottom: ry0 + arm },
+            // Top-right
+            RECT { left: rx1 - arm, top: ry0, right: rx1, bottom: ry0 + t },
+            RECT { left: rx1 - t, top: ry0, right: rx1, bottom: ry0 + arm },
+            // Bottom-left
+            RECT { left: rx0, top: ry1 - t, right: rx0 + arm, bottom: ry1 },
+            RECT { left: rx0, top: ry1 - arm, right: rx0 + t, bottom: ry1 },
+            // Bottom-right
+            RECT { left: rx1 - arm, top: ry1 - t, right: rx1, bottom: ry1 },
+            RECT { left: rx1 - t, top: ry1 - arm, right: rx1, bottom: ry1 },
+        ];
+        for rc in rects {
+            let _ = windows::Win32::Graphics::Gdi::FillRect(hdc, &rc, brush);
+        }
     }
 
     unsafe fn paint_snip(hwnd: HWND, st: &SnipState) {
@@ -296,24 +368,29 @@ mod win {
                         bottom: ry1,
                     };
                     let _ = FrameRect(st.back_dc, &outer, st.border_brush);
-                    if rw > 2 && rh > 2 {
-                        let inner = RECT {
-                            left: rx0 + 1,
-                            top: ry0 + 1,
-                            right: rx1 - 1,
-                            bottom: ry1 - 1,
-                        };
-                        let _ = FrameRect(st.back_dc, &inner, st.border_brush);
-                    }
+                    paint_corner_brackets(
+                        st.back_dc,
+                        rx0,
+                        ry0,
+                        rx1,
+                        ry1,
+                        st.scale,
+                        st.corner_brush,
+                    );
 
                     let label = format!("{rw} \u{00D7} {rh} px");
-                    let badge_offset = (28.0 * st.scale).round() as i32;
-                    let badge_y = if ry0 >= badge_offset {
-                        ry0 - badge_offset
-                    } else {
-                        ry0 + (6.0 * st.scale).round() as i32
-                    };
-                    let badge_x = if rx0 >= 0 { rx0 } else { 0 };
+                    let (pill_w, pill_h) = measure_pill(st.back_dc, st.font, &label, st.scale);
+                    let gap = (6.0 * st.scale).round() as i32;
+                    let (badge_x, badge_y) = place_badge_origin(
+                        rx0,
+                        ry0,
+                        ry1,
+                        pill_w,
+                        pill_h,
+                        st.img_w,
+                        st.img_h,
+                        gap,
+                    );
                     draw_pill(
                         st.back_dc,
                         st.font,
@@ -321,6 +398,7 @@ mod win {
                         None,
                         Some(badge_x),
                         badge_y,
+                        st.img_w,
                         st.pill_bg_brush,
                         st.badge_pen,
                         COLORREF(0x00FD_D27D),
@@ -329,19 +407,22 @@ mod win {
                 }
             }
 
-            let hint_y = (16.0 * st.scale).round() as i32;
-            draw_pill(
-                st.back_dc,
-                st.font,
-                "Drag to snip \u{00B7} Esc or Right-click to cancel",
-                Some(st.img_w / 2),
-                None,
-                hint_y,
-                st.pill_bg_brush,
-                st.hint_pen,
-                COLORREF(0x00F0_E8E2),
-                st.scale,
-            );
+            if !st.dragging {
+                let hint_y = (16.0 * st.scale).round() as i32;
+                draw_pill(
+                    st.back_dc,
+                    st.font,
+                    "Drag to snip \u{00B7} Esc or Right-click to cancel",
+                    Some(st.img_w / 2),
+                    None,
+                    hint_y,
+                    st.img_w,
+                    st.pill_bg_brush,
+                    st.hint_pen,
+                    COLORREF(0x00F0_E8E2),
+                    st.scale,
+                );
+            }
 
             let _ = BitBlt(
                 hdc,
@@ -601,6 +682,7 @@ mod win {
             );
             // 0x00F8BD38 is #38BDF8 (Tailwind sky-400) in Win32 COLORREF (0x00BBGGRR).
             let border_brush = CreateSolidBrush(COLORREF(0x00F8_BD38));
+            let corner_brush = CreateSolidBrush(COLORREF(0x00FF_FFFF));
             let pill_bg_brush = CreateSolidBrush(COLORREF(0x0017_0602));
             let badge_pen = CreatePen(PS_SOLID, 1, COLORREF(0x00F8_BD38));
             let hint_pen = CreatePen(PS_SOLID, 1, COLORREF(0x0045_3528));
@@ -621,6 +703,7 @@ mod win {
                 font,
                 cursor,
                 border_brush,
+                corner_brush,
                 pill_bg_brush,
                 badge_pen,
                 hint_pen,
@@ -760,5 +843,29 @@ mod tests {
         write_bgra_pair_into(&rgba, &mut bright, &mut dim);
         assert_eq!(bright, exp_bright);
         assert_eq!(dim, exp_dim);
+    }
+
+    #[test]
+    fn place_badge_origin_clamps_edges_and_flips_vertically() {
+        // Normal: placed directly above top-left corner.
+        assert_eq!(
+            place_badge_origin(100, 200, 400, 90, 24, 1920, 1080, 6),
+            (100, 170)
+        );
+        // Near top edge: flips below selection.
+        assert_eq!(
+            place_badge_origin(100, 10, 200, 90, 24, 1920, 1080, 6),
+            (100, 206)
+        );
+        // Full height selection: falls back inside top-left.
+        assert_eq!(
+            place_badge_origin(0, 0, 1080, 90, 24, 1920, 1080, 6),
+            (6, 6)
+        );
+        // Near right edge: clamps horizontally inside monitor.
+        assert_eq!(
+            place_badge_origin(1890, 200, 400, 90, 24, 1920, 1080, 6),
+            (1824, 170)
+        );
     }
 }

@@ -123,8 +123,10 @@ pub fn cancel_active_stream(app: &AppHandle, clear_ui: bool) {
         }
     }
     if clear_ui {
-        let _ = app.emit("ai-start", ());
-        let _ = app.emit("ai-done", ());
+        if let Ok(mut md_guard) = state.last_markdown.lock() {
+            md_guard.clear();
+        }
+        let _ = app.emit("ai-clear", ());
     }
 }
 
@@ -150,6 +152,9 @@ pub fn start_stateless_stream(app: AppHandle, base64_jpeg: String) {
         }
     });
 
+    if let Ok(mut md_guard) = state.last_markdown.lock() {
+        md_guard.clear();
+    }
     let _ = app.emit("ai-start", ());
 
     let settings: Settings = state
@@ -525,6 +530,9 @@ async fn stream_request(
                         && full_md.len() != last_rendered_len
                         && state.stream_gen.load(Ordering::SeqCst) == my_gen
                     {
+                        if let Ok(mut md_guard) = state.last_markdown.lock() {
+                            *md_guard = full_md.clone();
+                        }
                         let _ = app.emit("ai-html", crate::markdown::render_markdown_to_html(&full_md));
                     }
                     return Ok(());
@@ -536,6 +544,9 @@ async fn stream_request(
             && last_render.map_or(true, |t| t.elapsed() >= Duration::from_millis(40))
             && state.stream_gen.load(Ordering::SeqCst) == my_gen
         {
+            if let Ok(mut md_guard) = state.last_markdown.lock() {
+                *md_guard = full_md.clone();
+            }
             let _ = app.emit("ai-html", crate::markdown::render_markdown_to_html(&full_md));
             last_rendered_len = full_md.len();
             last_render = Some(Instant::now());
@@ -559,6 +570,9 @@ async fn stream_request(
         && full_md.len() != last_rendered_len
         && state.stream_gen.load(Ordering::SeqCst) == my_gen
     {
+        if let Ok(mut md_guard) = state.last_markdown.lock() {
+            *md_guard = full_md.clone();
+        }
         let _ = app.emit("ai-html", crate::markdown::render_markdown_to_html(&full_md));
     }
 

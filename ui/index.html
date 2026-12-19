@@ -8,25 +8,40 @@
     <link rel="stylesheet" href="./style.css" />
   </head>
   <body>
-    <div id="app-shell">
+    <div id="app-shell" data-mode="stealth" data-streaming="false">
+      <div id="sr-announcer" class="visually-hidden" role="status" aria-live="polite" aria-atomic="true"></div>
+
       <header data-tauri-drag-region class="app-header">
         <div data-tauri-drag-region class="header-left">
+          <svg
+            data-tauri-drag-region
+            class="app-mark"
+            viewBox="0 0 16 16"
+            fill="none"
+            aria-hidden="true"
+          >
+            <rect x="2" y="2" width="12" height="12" rx="3" stroke="currentColor" stroke-width="1.5" stroke-opacity="0.55" />
+            <path d="M5.5 8h5M8 5.5v5" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+          </svg>
           <span data-tauri-drag-region class="app-title">Mark</span>
           <button
             id="mode-btn"
             type="button"
+            aria-pressed="false"
             aria-description="Switch between Stealth click-through and Interactive mode"
             class="mode-pill mode-stealth"
           >
-            STEALTH
+            <span class="mode-dot" aria-hidden="true"></span>
+            <span id="mode-label">Stealth</span>
           </button>
-          <span id="streaming-badge" class="streaming-badge" hidden>
-            <span class="pulse-dot"></span>
-            Streaming
-          </span>
+          <span id="model-chip" data-tauri-drag-region class="model-chip" hidden></span>
         </div>
 
         <div class="header-actions">
+          <span id="streaming-badge" class="streaming-badge" hidden>
+            <span class="pulse-dot" aria-hidden="true"></span>
+            Live
+          </span>
           <button
             id="stop-btn"
             type="button"
@@ -34,8 +49,38 @@
             class="icon-btn icon-btn-stop"
             hidden
           >
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-              <rect x="6" y="6" width="12" height="12" rx="1"></rect>
+            <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <rect x="6" y="6" width="12" height="12" rx="2"></rect>
+            </svg>
+          </button>
+          <button
+            id="copy-all-btn"
+            type="button"
+            aria-label="Copy answer as Markdown"
+            class="icon-btn"
+            hidden
+          >
+            <svg id="icon-copy" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
+              <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path>
+            </svg>
+            <svg id="icon-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden>
+              <polyline points="20 6 9 17 4 12"></polyline>
+            </svg>
+          </button>
+          <button
+            id="clear-btn"
+            type="button"
+            aria-label="Clear output"
+            class="icon-btn"
+            hidden
+          >
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="3 6 5 6 21 6"></polyline>
+              <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"></path>
+              <path d="M10 11v6"></path>
+              <path d="M14 11v6"></path>
+              <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"></path>
             </svg>
           </button>
           <button
@@ -58,116 +103,232 @@
         </div>
       </header>
 
-      <main id="scroll-area" class="overlay-scroll app-main">
-        <form id="settings-panel" class="settings-form" aria-labelledby="settings-heading" hidden>
-          <h1 id="settings-heading" class="settings-title">Settings</h1>
-          <div class="field">
-            <label for="provider">Provider</label>
-            <select id="provider" name="provider"></select>
+      <div class="main-wrap">
+        <main id="scroll-area" class="overlay-scroll app-main">
+          <form id="settings-panel" class="settings-form" aria-labelledby="settings-heading" hidden>
+            <div class="settings-head">
+              <h1 id="settings-heading" class="settings-title" tabindex="-1">Settings</h1>
+              <p class="settings-sub">Portable config · keys stored in Credential Manager</p>
+            </div>
+
+            <section class="settings-card" aria-labelledby="sec-provider">
+              <h2 id="sec-provider" class="section-heading">Provider &amp; Model</h2>
+
+              <div class="field">
+                <label for="provider">Provider</label>
+                <select id="provider" name="provider" class="brand-select"></select>
+              </div>
+
+              <div class="field">
+                <label id="api-key-label" for="api-key">Hexide API Key</label>
+                <div class="input-row">
+                  <input
+                    id="api-key"
+                    name="apiKey"
+                    type="password"
+                    placeholder="sk-hex-..."
+                    aria-describedby="api-key-hint"
+                    autocomplete="off"
+                    spellcheck="false"
+                    autocapitalize="none"
+                    autocorrect="off"
+                  />
+                  <button id="toggle-key" type="button" aria-label="Show API key" aria-pressed="false" class="eye-btn">
+                    <svg id="icon-eye" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
+                      <circle cx="12" cy="12" r="3"></circle>
+                    </svg>
+                    <svg id="icon-eye-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden>
+                      <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"></path>
+                      <line x1="1" y1="1" x2="23" y2="23"></line>
+                    </svg>
+                  </button>
+                </div>
+                <p id="api-key-hint" class="field-hint">Stored only in Windows Credential Manager for this provider.</p>
+              </div>
+
+              <div class="field">
+                <label for="base-url">Base URL <span class="req-mark" aria-hidden="true">*</span></label>
+                <input
+                  id="base-url"
+                  name="baseUrl"
+                  type="url"
+                  required
+                  data-error="base-url-error"
+                  spellcheck="false"
+                  autocapitalize="none"
+                  autocorrect="off"
+                />
+                <p id="base-url-error" class="field-error">Enter a valid http:// or https:// URL.</p>
+              </div>
+
+              <div class="field">
+                <div class="label-row">
+                  <label for="model">Model <span class="req-mark" aria-hidden="true">*</span></label>
+                  <button id="sync-efforts-btn" type="button" class="link-btn">Sync models</button>
+                </div>
+                <input
+                  id="model"
+                  name="model"
+                  type="text"
+                  list="model-list"
+                  required
+                  data-error="model-error"
+                  spellcheck="false"
+                  autocapitalize="none"
+                  autocorrect="off"
+                />
+                <datalist id="model-list"></datalist>
+                <p id="model-error" class="field-error">Model ID is required.</p>
+              </div>
+
+              <div class="field">
+                <label for="reasoning-effort">Reasoning Effort</label>
+                <select id="reasoning-effort" name="reasoningEffort" class="brand-select"></select>
+                <p id="effort-hint" role="status" class="field-hint" hidden></p>
+              </div>
+            </section>
+
+            <section class="settings-card" aria-labelledby="sec-appearance">
+              <h2 id="sec-appearance" class="section-heading">Behavior &amp; Appearance</h2>
+
+              <div class="field">
+                <label for="system-prompt">System Prompt</label>
+                <textarea id="system-prompt" name="systemPrompt" rows="3" class="overlay-scroll auto-grow"></textarea>
+              </div>
+
+              <div class="field">
+                <div class="label-row">
+                  <label for="opacity-slider">Window Opacity</label>
+                  <span id="opacity-value" class="value-badge tabular-nums">82%</span>
+                </div>
+                <input
+                  id="opacity-slider"
+                  name="opacity"
+                  type="range"
+                  min="0.40"
+                  max="0.95"
+                  step="0.01"
+                  value="0.82"
+                  class="brand-slider"
+                />
+              </div>
+            </section>
+
+            <details id="hotkeys-details" class="settings-card disclosure-card">
+              <summary class="disclosure-summary">
+                <span class="disclosure-chevron" aria-hidden="true"></span>
+                <span>Global Hotkeys</span>
+                <span class="summary-meta">8 shortcuts</span>
+              </summary>
+              <div class="disclosure-body">
+                <div class="label-row disclosure-meta-row">
+                  <span class="field-hint">Format: Ctrl+Alt+Key</span>
+                  <button id="reset-hotkeys-btn" type="button" class="link-btn">Reset defaults</button>
+                </div>
+                <div id="hotkeys-grid" class="hotkeys-grid"></div>
+              </div>
+            </details>
+
+            <p id="settings-status" role="alert" class="status-msg" hidden></p>
+
+            <div class="form-actions">
+              <button id="cancel-settings" type="button" class="btn-secondary">Cancel</button>
+              <button id="save-settings" type="submit" class="btn-primary">Save changes</button>
+            </div>
+          </form>
+
+          <div id="error-box" role="alert" class="error-box" hidden>
+            <div class="error-head">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
+                <line x1="12" y1="9" x2="12" y2="13"></line>
+                <line x1="12" y1="17" x2="12.01" y2="17"></line>
+              </svg>
+              <span>Error</span>
+            </div>
+            <p id="error-text" class="error-text"></p>
+            <div class="error-actions">
+              <button id="error-settings-btn" type="button" class="btn-secondary btn-sm">Open Settings</button>
+              <button id="error-dismiss-btn" type="button" class="btn-ghost btn-sm">Dismiss</button>
+            </div>
           </div>
 
-          <div class="field">
-            <label id="api-key-label" for="api-key">Hexide API Key (Windows Credential Manager)</label>
-            <div class="input-row">
-              <input id="api-key" name="apiKey" type="password" placeholder="sk-hex-..." autocomplete="off" spellcheck="false" autocapitalize="none" autocorrect="off" />
-              <button id="toggle-key" type="button" aria-label="Show API key" aria-pressed="false" class="eye-btn">
-                <svg id="icon-eye" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path>
-                  <circle cx="12" cy="12" r="3"></circle>
-                </svg>
-                <svg id="icon-eye-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden>
-                  <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"></path>
-                  <line x1="1" y1="1" x2="23" y2="23"></line>
-                </svg>
+          <div id="loading-state" class="loading-state" hidden>
+            <progress class="loading-spinner" aria-label="Analyzing screenshot"></progress>
+            <span class="loading-title">Analyzing screenshot…</span>
+            <span id="loading-model" class="loading-sub" hidden></span>
+          </div>
+
+          <article id="output" class="markdown-body" aria-label="AI response" hidden></article>
+
+          <section id="empty-state" class="empty-state" aria-labelledby="empty-title">
+            <div class="empty-emblem" aria-hidden="true">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M4 8V6a2 2 0 0 1 2-2h2"></path>
+                <path d="M16 4h2a2 2 0 0 1 2 2v2"></path>
+                <path d="M20 16v2a2 2 0 0 1-2 2h-2"></path>
+                <path d="M8 20H6a2 2 0 0 1-2-2v-2"></path>
+                <circle cx="12" cy="12" r="2.5"></circle>
+              </svg>
+            </div>
+            <h1 id="empty-title" class="empty-title">Ready to capture</h1>
+
+            <div id="key-warning" class="setup-banner" hidden>
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="10"></circle>
+                <line x1="12" y1="8" x2="12" y2="12"></line>
+                <line x1="12" y1="16" x2="12.01" y2="16"></line>
+              </svg>
+              <span id="key-warning-text">No API key saved</span>
+              <button id="setup-key-btn" type="button" class="btn-inline-accent">Add key</button>
+            </div>
+
+            <div class="quick-actions">
+              <button id="action-full" type="button" class="quick-card">
+                <span class="quick-card-head">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <rect x="2" y="3" width="20" height="14" rx="2"></rect>
+                    <line x1="8" y1="21" x2="16" y2="21"></line>
+                    <line x1="12" y1="17" x2="12" y2="21"></line>
+                  </svg>
+                  <span class="quick-card-title">Full Monitor</span>
+                </span>
+                <kbd id="hint-full">Ctrl+Alt+S</kbd>
+              </button>
+              <button id="action-snip" type="button" class="quick-card">
+                <span class="quick-card-head">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M6 2v14a2 2 0 0 0 2 2h14"></path>
+                    <path d="M18 22V8a2 2 0 0 0-2-2H2"></path>
+                  </svg>
+                  <span class="quick-card-title">Region Snip</span>
+                </span>
+                <kbd id="hint-snip">Ctrl+Alt+A</kbd>
               </button>
             </div>
-          </div>
 
-          <div class="field">
-            <label for="base-url">Base URL</label>
-            <input id="base-url" name="baseUrl" type="url" required spellcheck="false" autocapitalize="none" autocorrect="off" />
-          </div>
+            <p id="empty-mode-hint" class="empty-sub">
+              Press <kbd id="hint-mode">Ctrl+Alt+I</kbd> for Interactive mode to drag, copy, or open Settings.
+            </p>
+          </section>
+        </main>
 
-          <div class="field">
-            <label for="model">Model</label>
-            <input id="model" name="model" type="text" list="model-list" required spellcheck="false" autocapitalize="none" autocorrect="off" />
-            <datalist id="model-list"></datalist>
-          </div>
-
-          <div class="field">
-            <div class="label-row">
-              <label for="reasoning-effort">Reasoning Effort</label>
-              <button id="sync-efforts-btn" type="button" class="link-btn">Sync from API</button>
-            </div>
-            <select id="reasoning-effort" name="reasoningEffort"></select>
-            <p id="effort-hint" role="status" class="field-hint" hidden></p>
-          </div>
-
-          <div class="field">
-            <label for="system-prompt">System Prompt</label>
-            <textarea id="system-prompt" name="systemPrompt" rows="3" class="overlay-scroll"></textarea>
-          </div>
-
-          <div class="field">
-            <div class="label-row">
-              <label for="opacity-slider">Opacity</label>
-              <span id="opacity-value" class="tabular-nums">82%</span>
-            </div>
-            <input id="opacity-slider" name="opacity" type="range" min="0.40" max="0.95" step="0.01" value="0.82" />
-          </div>
-
-          <fieldset class="hotkeys-box">
-            <legend>Global Hotkeys</legend>
-            <div id="hotkeys-grid" class="hotkeys-grid"></div>
-          </fieldset>
-
-          <p id="settings-status" role="status" class="status-msg" hidden></p>
-
-          <div class="form-actions">
-            <button id="cancel-settings" type="button" class="btn-secondary">Cancel</button>
-            <button id="save-settings" type="submit" class="btn-primary">Save</button>
-          </div>
-        </form>
-
-        <div id="error-box" role="alert" class="error-box" hidden>
-          <div class="error-head">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-              <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"></path>
-              <line x1="12" y1="9" x2="12" y2="13"></line>
-              <line x1="12" y1="17" x2="12.01" y2="17"></line>
-            </svg>
-            <span>Error</span>
-          </div>
-          <p id="error-text" class="error-text"></p>
-        </div>
-
-        <div id="loading-state" role="status" class="loading-state" hidden>
-          <span class="spinner" aria-hidden="true"></span>
-          <span>Analyzing screenshot…</span>
-        </div>
-
-        <div id="output" class="markdown-body" hidden></div>
-
-        <div id="empty-state" class="empty-state">
-          <h1 class="empty-title">Stateless Visual Overlay Ready</h1>
-          <p class="empty-desc">
-            Press <kbd id="hint-full">Ctrl+Alt+S</kbd> for full monitor or
-            <kbd id="hint-snip">Ctrl+Alt+A</kbd> to snip a region.
-          </p>
-          <p class="empty-sub">
-            Press <kbd id="hint-mode">Ctrl+Alt+I</kbd> to toggle Interactive mode for dragging,
-            copying, and Settings.
-          </p>
-        </div>
-      </main>
+        <button id="jump-bottom-btn" type="button" class="jump-bottom-btn" aria-label="Jump to latest output" hidden>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polyline points="6 9 12 15 18 9"></polyline>
+          </svg>
+          <span>Latest</span>
+        </button>
+      </div>
 
       <footer class="app-footer">
-        <span id="foot-full">Ctrl+Alt+S Full</span>
-        <span id="foot-snip">Ctrl+Alt+A Snip</span>
-        <span id="foot-mode">Ctrl+Alt+I Mode</span>
-        <span id="foot-hide">Ctrl+Alt+H Hide</span>
-        <span id="foot-tray">Ctrl+Alt+T Tray</span>
-        <span id="foot-clear">Ctrl+Alt+X Clear</span>
+        <span class="foot-item"><kbd id="foot-full-key">Ctrl+Alt+S</kbd><span class="foot-label">Full</span></span>
+        <span class="foot-item"><kbd id="foot-snip-key">Ctrl+Alt+A</kbd><span class="foot-label">Snip</span></span>
+        <span class="foot-item"><kbd id="foot-mode-key">Ctrl+Alt+I</kbd><span class="foot-label">Mode</span></span>
+        <span class="foot-item"><kbd id="foot-hide-key">Ctrl+Alt+H</kbd><span class="foot-label">Hide</span></span>
+        <span class="foot-item"><kbd id="foot-tray-key">Ctrl+Alt+T</kbd><span class="foot-label">Tray</span></span>
+        <span class="foot-item"><kbd id="foot-clear-key">Ctrl+Alt+X</kbd><span class="foot-label">Clear</span></span>
       </footer>
     </div>
 

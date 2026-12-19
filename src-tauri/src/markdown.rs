@@ -189,6 +189,11 @@ fn highlight_code_block(lang: &str, code: &str, block_idx: usize) -> String {
 
     let code_id = format!("code-{block_idx}");
     let clean_lang = escape_html(token);
+    let lang_display = if clean_lang.is_empty() {
+        "text"
+    } else {
+        clean_lang.as_str()
+    };
     let (pre_label, btn_label) = if clean_lang.is_empty() {
         (
             format!("Code block {block_idx}"),
@@ -202,7 +207,7 @@ fn highlight_code_block(lang: &str, code: &str, block_idx: usize) -> String {
     };
 
     format!(
-        r#"<div class="code-block"><div class="code-actions"><span class="copy-status" role="status"></span><button type="button" class="copy-btn" command="--copy" commandfor="{code_id}" aria-label="{btn_label}">Copy</button></div><pre class="overlay-scroll" tabindex="0" role="region" aria-label="{pre_label}"><code id="{code_id}">{highlighted}</code></pre></div>"#
+        r#"<div class="code-block"><div class="code-header"><span class="code-lang">{lang_display}</span><div class="code-actions"><button type="button" class="copy-btn" command="--copy" commandfor="{code_id}" aria-label="{btn_label}">Copy</button></div></div><pre class="overlay-scroll" tabindex="0" role="region" aria-label="{pre_label}"><code id="{code_id}">{highlighted}</code></pre></div>"#
     )
 }
 
@@ -352,6 +357,8 @@ mod tests {
         let md = "```rust\nfn main() { let x = 42; }\n```\n\n| A | B |\n|---|---|\n| 1 | 2 |\n";
         let html = render_markdown_to_html(md);
         assert!(html.contains(r#"class="code-block""#));
+        assert!(html.contains(r#"class="code-header""#));
+        assert!(html.contains(r#"<span class="code-lang">rust</span>"#));
         assert!(html.contains(r#"class="copy-btn""#));
         assert!(html.contains(r#"command="--copy""#));
         assert!(html.contains(r#"commandfor="code-1""#));
