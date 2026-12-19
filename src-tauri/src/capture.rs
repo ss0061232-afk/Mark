@@ -133,7 +133,7 @@ pub fn rgba_rect_to_rgb(img: &RgbaImage, rx: u32, ry: u32, rw: u32, rh: u32) -> 
     let raw = img.as_raw();
     let mut rgb_buf = Vec::with_capacity(rw as usize * rh as usize * 3);
     if rx == 0 && ry == 0 && rw == img_w && rh == img_h {
-        for px in raw.chunks_exact(4) {
+        for px in raw.as_chunks::<4>().0 {
             rgb_buf.extend_from_slice(&px[..3]);
         }
     } else {
@@ -142,7 +142,7 @@ pub fn rgba_rect_to_rgb(img: &RgbaImage, rx: u32, ry: u32, rw: u32, rh: u32) -> 
         let row_bytes = rw as usize * 4;
         for row in ry..(ry + rh) {
             let start = row as usize * stride + x_off;
-            for px in raw[start..start + row_bytes].chunks_exact(4) {
+            for px in raw[start..start + row_bytes].as_chunks::<4>().0 {
                 rgb_buf.extend_from_slice(&px[..3]);
             }
         }

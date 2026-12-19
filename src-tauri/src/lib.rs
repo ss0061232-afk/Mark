@@ -4,8 +4,10 @@ mod markdown;
 mod settings;
 mod snip;
 mod stealth;
+mod ui;
+mod ui_style;
 
-use settings::{HotkeyConfig, HotkeySpec, ProviderSpec, ResolvedEfforts, Settings};
+use settings::{HotkeyConfig, Settings};
 use std::collections::HashMap;
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -27,28 +29,88 @@ pub struct AppState {
     pub tray_visible: AtomicBool,
     pub discovered_efforts: Mutex<HashMap<String, Vec<String>>>,
     pub sync_gen: AtomicU64,
-    pub startup_error: Mutex<Option<String>>,
-    pub last_markdown: Mutex<String>,
+    pub ui: Mutex<ui::UiState>,
+    pub has_api_key: AtomicBool,
 }
 
-#[derive(serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct UiBootstrap {
-    pub settings: Settings,
-    pub providers: &'static [ProviderSpec],
-    pub hotkey_specs: &'static [HotkeySpec],
-    pub mode: &'static str,
-    pub has_api_key: bool,
-    pub startup_error: Option<String>,
+pub(crate) fn current_ui_snapshot(app: &AppHandle) -> ui::UiSnapshot {
+    let state = app.state::<AppState>();
+    let settings = state
+        .settings
+        .lock()
+        .map(|s| s.clone())
+        .unwrap_or_default();
+    let interactive = state.interactive.load(Ordering::SeqCst);
+    let has_api_key = state.has_api_key.load(Ordering::SeqCst);
+    let ui_guard = state.ui.lock();
+    match ui_guard {
+        Ok(u) => ui::build_snapshot(&u, &settings, interactive, has_api_key),
+        Err(_) => ui::build_snapshot(&ui::UiState::default(), &settings, interactive, has_api_key),
+    }
 }
 
-#[derive(serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ProviderModelsSync {
-    pub stale: bool,
-    pub models: Vec<String>,
-    pub efforts: ResolvedEfforts,
-    pub hint: String,
+pub(crate) fn emit_ui_state(app: &AppHandle) {
+    let _ = app.emit("ui-state", current_ui_snapshot(app));
+}
+
+pub(crate) fn set_ui_error(app: &AppHandle, err: String) {
+    let state = app.state::<AppState>();
+    if let Ok(mut u) = state.ui.lock() {
+        u.streaming = false;
+        u.error = Some(err);
+    }
+    emit_ui_state(app);
+}
+
+pub(crate) fn set_stream_started(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    if let Ok(mut u) = state.ui.lock() {
+        u.show_settings = false;
+        u.streaming = true;
+        u.has_output = false;
+        u.error = None;
+        u.last_markdown.clear();
+    }
+    let _ = app.emit("ai-start", ());
+    emit_ui_state(app);
+}
+
+pub(crate) fn set_stream_markdown(app: &AppHandle, full_md: &str, html: String) {
+    let state = app.state::<AppState>();
+    let became_non_empty = if let Ok(mut u) = state.ui.lock() {
+        let was_empty = !u.has_output;
+        u.last_markdown.clear();
+        u.last_markdown.push_str(full_md);
+        u.has_output = !html.is_empty();
+        was_empty && u.has_output
+    } else {
+        false
+    };
+    let _ = app.emit("ai-html", html);
+    if became_non_empty {
+        emit_ui_state(app);
+    }
+}
+
+pub(crate) fn set_stream_finished(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    if let Ok(mut u) = state.ui.lock() {
+        u.streaming = false;
+    }
+    let _ = app.emit("ai-done", ());
+    emit_ui_state(app);
+}
+
+pub(crate) fn set_stream_cleared(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    if let Ok(mut u) = state.ui.lock() {
+        u.streaming = false;
+        u.has_output = false;
+        u.error = None;
+        u.last_markdown.clear();
+    }
+    let _ = app.emit("ai-clear", ());
+    emit_ui_state(app);
 }
 
 pub fn normalize_shortcut(raw: &str) -> String {
@@ -146,6 +208,7 @@ fn toggle_mode_inner(app: &AppHandle) -> Result<String, String> {
     state.interactive.store(next, Ordering::SeqCst);
     let label = if next { "interactive" } else { "stealth" }.to_string();
     let _ = app.emit("mode-changed", &label);
+    emit_ui_state(app);
     Ok(label)
 }
 
@@ -154,9 +217,7 @@ fn trigger_full_capture(app: &AppHandle) {
     tauri::async_runtime::spawn_blocking(move || {
         match capture::capture_full_active_monitor_base64() {
             Ok(b64) => ai::start_stateless_stream(app_handle, b64),
-            Err(err) => {
-                let _ = app_handle.emit("ai-error", err);
-            }
+            Err(err) => set_ui_error(&app_handle, err),
         }
     });
 }
@@ -167,12 +228,10 @@ fn trigger_region_snip(app: &AppHandle) {
         match capture::capture_active_monitor_raw() {
             Ok(pending) => {
                 if let Err(err) = snip::open_snip_overlay(app_handle.clone(), pending) {
-                    let _ = app_handle.emit("ai-error", err);
+                    set_ui_error(&app_handle, err);
                 }
             }
-            Err(err) => {
-                let _ = app_handle.emit("ai-error", err);
-            }
+            Err(err) => set_ui_error(&app_handle, err),
         }
     });
 }
@@ -318,150 +377,16 @@ fn register_shortcuts_startup(app: &AppHandle, hotkeys: &HotkeyConfig) -> Option
     (!errors.is_empty()).then(|| errors.join("; "))
 }
 
-#[tauri::command]
-fn get_ui_bootstrap(state: tauri::State<'_, AppState>) -> UiBootstrap {
-    let settings = state
-        .settings
-        .lock()
-        .map(|s| s.clone())
-        .unwrap_or_default();
-    let mode = if state.interactive.load(Ordering::SeqCst) {
-        "interactive"
-    } else {
-        "stealth"
-    };
-    let has_api_key = settings::get_api_key_for_provider(&settings.provider)
-        .map(|k| !k.trim().is_empty())
-        .unwrap_or(false);
-    let startup_error = state.startup_error.lock().ok().and_then(|e| e.clone());
-    UiBootstrap {
-        settings,
-        providers: settings::PROVIDERS,
-        hotkey_specs: settings::HOTKEY_SPECS,
-        mode,
-        has_api_key,
-        startup_error,
-    }
-}
-
-#[tauri::command]
-fn load_settings(state: tauri::State<'_, AppState>) -> Settings {
-    state
-        .settings
-        .lock()
-        .map(|s| s.clone())
-        .unwrap_or_default()
-}
-
-#[tauri::command]
-fn save_settings(
-    app: AppHandle,
-    state: tauri::State<'_, AppState>,
-    settings: Settings,
-    api_key: Option<String>,
-) -> Result<Settings, String> {
-    if !settings.base_url.trim().is_empty() {
-        validate_external_url(&settings.base_url)?;
-    }
-
-    let old = state
-        .settings
-        .lock()
-        .map(|s| s.clone())
-        .unwrap_or_default();
-
-    if let Err(err) = register_shortcuts(&app, &settings.hotkeys) {
-        let _ = register_shortcuts(&app, &old.hotkeys);
-        return Err(err);
-    }
-
-    let saved = match settings::save_settings_disk(&settings) {
-        Ok(saved) => saved,
-        Err(err) => {
-            let _ = register_shortcuts(&app, &old.hotkeys);
-            return Err(err);
-        }
-    };
-
-    if let Some(key) = api_key {
-        if let Err(err) = settings::save_api_key_for_provider(&saved.provider, &key) {
-            let _ = settings::save_settings_disk(&old);
-            let _ = register_shortcuts(&app, &old.hotkeys);
-            return Err(err);
-        }
-    }
-
-    if let Ok(mut guard) = state.settings.lock() {
-        *guard = saved.clone();
-    }
-    if let Ok(mut err_guard) = state.startup_error.lock() {
-        *err_guard = None;
-    }
-    Ok(saved)
-}
-
-#[tauri::command]
-fn resolve_effort_options(
-    state: tauri::State<'_, AppState>,
-    provider: String,
-    model: String,
-    preferred: String,
-    clear_discovered: Option<bool>,
-) -> ResolvedEfforts {
-    if clear_discovered.unwrap_or(false) {
-        state.sync_gen.fetch_add(1, Ordering::SeqCst);
-        if let Ok(mut guard) = state.discovered_efforts.lock() {
-            guard.clear();
-        }
-    }
-    let guard = state.discovered_efforts.lock();
-    match guard {
-        Ok(map) => settings::resolve_effort_options(&provider, &model, &preferred, &map),
-        Err(_) => settings::resolve_effort_options(&provider, &model, &preferred, &HashMap::new()),
-    }
-}
-
-#[tauri::command]
-fn get_api_key(
-    state: tauri::State<'_, AppState>,
-    provider: Option<String>,
-) -> Result<String, String> {
-    let target = provider.unwrap_or_else(|| {
-        state
-            .settings
-            .lock()
-            .map(|s| s.provider.clone())
-            .unwrap_or_else(|_| settings::DEFAULT_PROVIDER.into())
-    });
-    settings::get_api_key_for_provider(&target)
-}
-
-#[tauri::command]
-fn save_api_key(
-    state: tauri::State<'_, AppState>,
-    key: String,
-    provider: Option<String>,
-) -> Result<(), String> {
-    let target = provider.unwrap_or_else(|| {
-        state
-            .settings
-            .lock()
-            .map(|s| s.provider.clone())
-            .unwrap_or_else(|_| settings::DEFAULT_PROVIDER.into())
-    });
-    settings::save_api_key_for_provider(&target, &key)
-}
-
-#[tauri::command]
-async fn fetch_provider_models(
-    state: tauri::State<'_, AppState>,
+async fn run_models_sync(
+    app: &AppHandle,
     base_url: String,
     provider: String,
     model: String,
     preferred_effort: String,
     quiet: bool,
     api_key: Option<String>,
-) -> Result<ProviderModelsSync, String> {
+) -> ui::ModelsSyncPayload {
+    let state = app.state::<AppState>();
     let my_gen = state.sync_gen.fetch_add(1, Ordering::SeqCst) + 1;
     let Ok(valid_url) = validate_external_url(&base_url) else {
         if state.sync_gen.load(Ordering::SeqCst) == my_gen {
@@ -469,17 +394,19 @@ async fn fetch_provider_models(
                 guard.clear();
             }
         }
-        return Ok(ProviderModelsSync {
+        let efforts = settings::resolve_effort_options(
+            &provider,
+            &model,
+            &preferred_effort,
+            &HashMap::new(),
+        );
+        return ui::ModelsSyncPayload {
             stale: false,
-            models: Vec::new(),
-            efforts: settings::resolve_effort_options(
-                &provider,
-                &model,
-                &preferred_effort,
-                &HashMap::new(),
-            ),
+            datalist_html: String::new(),
+            effort_options_html: ui::render_effort_options_html(&efforts),
+            selected_effort: efforts.selected,
             hint: String::new(),
-        });
+        };
     };
     let valid_url = valid_url.to_string();
     let resolved_key = match api_key {
@@ -489,17 +416,13 @@ async fn fetch_provider_models(
 
     let fetch_res = ai::fetch_provider_models(&valid_url, &resolved_key).await;
     if state.sync_gen.load(Ordering::SeqCst) != my_gen {
-        return Ok(ProviderModelsSync {
+        return ui::ModelsSyncPayload {
             stale: true,
-            models: Vec::new(),
-            efforts: settings::resolve_effort_options(
-                &provider,
-                &model,
-                &preferred_effort,
-                &HashMap::new(),
-            ),
+            datalist_html: String::new(),
+            effort_options_html: String::new(),
+            selected_effort: String::new(),
             hint: String::new(),
-        });
+        };
     }
 
     match fetch_res {
@@ -517,15 +440,17 @@ async fn fetch_provider_models(
                 quiet,
                 false,
             );
+            let datalist_html = ui::render_model_datalist_html(&info.models);
             if let Ok(mut guard) = state.discovered_efforts.lock() {
                 *guard = info.model_efforts;
             }
-            Ok(ProviderModelsSync {
+            ui::ModelsSyncPayload {
                 stale: false,
-                models: info.models,
-                efforts,
+                datalist_html,
+                effort_options_html: ui::render_effort_options_html(&efforts),
+                selected_effort: efforts.selected,
                 hint,
-            })
+            }
         }
         Err(_) => {
             let efforts = match state.discovered_efforts.lock() {
@@ -540,13 +465,296 @@ async fn fetch_provider_models(
                 ),
             };
             let hint = ai::format_models_sync_hint(0, &model, false, quiet, true);
-            Ok(ProviderModelsSync {
+            ui::ModelsSyncPayload {
                 stale: false,
-                models: Vec::new(),
-                efforts,
+                datalist_html: String::new(),
+                effort_options_html: ui::render_effort_options_html(&efforts),
+                selected_effort: efforts.selected,
                 hint,
-            })
+            }
         }
+    }
+}
+
+fn spawn_quiet_models_sync(
+    app: AppHandle,
+    base_url: String,
+    provider: String,
+    model: String,
+    preferred_effort: String,
+    api_key: Option<String>,
+) {
+    tauri::async_runtime::spawn(async move {
+        let payload = run_models_sync(
+            &app,
+            base_url,
+            provider,
+            model,
+            preferred_effort,
+            true,
+            api_key,
+        )
+        .await;
+        if !payload.stale {
+            let _ = app.emit("models-synced", payload);
+        }
+    });
+}
+
+#[tauri::command]
+fn ui_bootstrap(app: AppHandle, state: tauri::State<'_, AppState>) -> ui::UiBootstrapPayload {
+    let settings = state
+        .settings
+        .lock()
+        .map(|s| s.clone())
+        .unwrap_or_default();
+    ui::UiBootstrapPayload {
+        css: ui_style::render_css(),
+        shell_html: ui::render_shell_html(&settings),
+        state: current_ui_snapshot(&app),
+    }
+}
+
+#[tauri::command]
+fn ui_open_settings(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+) -> ui::SettingsOpenPayload {
+    let settings = state
+        .settings
+        .lock()
+        .map(|s| s.clone())
+        .unwrap_or_default();
+    let active_provider = settings::normalize_provider(&settings.provider);
+    let spec = settings::provider_spec(&active_provider);
+
+    state.sync_gen.fetch_add(1, Ordering::SeqCst);
+    if let Ok(mut guard) = state.discovered_efforts.lock() {
+        guard.clear();
+    }
+    if let Ok(mut u) = state.ui.lock() {
+        u.show_settings = true;
+    }
+
+    let api_key = settings::get_api_key_for_provider(&active_provider).unwrap_or_default();
+    let resolved = settings::resolve_effort_options(
+        &active_provider,
+        &settings.model,
+        &settings.reasoning_effort,
+        &HashMap::new(),
+    );
+    let effort_options_html = ui::render_effort_options_html(&resolved);
+    let selected_effort = resolved.selected;
+    let opacity = settings::clamp_opacity(settings.opacity);
+    let opacity_pct = ui::format_opacity_pct(opacity);
+    let hotkey_keys = settings::HOTKEY_SPECS.iter().map(|h| h.key).collect();
+
+    spawn_quiet_models_sync(
+        app.clone(),
+        settings.base_url.clone(),
+        active_provider.clone(),
+        settings.model.clone(),
+        settings.reasoning_effort.clone(),
+        (!api_key.trim().is_empty()).then(|| api_key.clone()),
+    );
+
+    ui::SettingsOpenPayload {
+        state: current_ui_snapshot(&app),
+        provider: active_provider,
+        key_label: spec.key_label.to_string(),
+        key_placeholder: spec.key_placeholder.to_string(),
+        api_key,
+        base_url: settings.base_url,
+        model: settings.model,
+        effort_options_html,
+        selected_effort,
+        system_prompt: settings.system_prompt,
+        opacity,
+        opacity_pct,
+        hotkeys: settings.hotkeys,
+        hotkey_keys,
+    }
+}
+
+#[tauri::command]
+fn ui_close_settings(app: AppHandle, state: tauri::State<'_, AppState>) -> ui::UiSnapshot {
+    if let Ok(mut u) = state.ui.lock() {
+        u.show_settings = false;
+    }
+    current_ui_snapshot(&app)
+}
+
+#[tauri::command]
+fn ui_dismiss_error(app: AppHandle, state: tauri::State<'_, AppState>) -> ui::UiSnapshot {
+    if let Ok(mut u) = state.ui.lock() {
+        u.error = None;
+    }
+    current_ui_snapshot(&app)
+}
+
+#[tauri::command]
+fn ui_select_provider(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    provider: String,
+    current_model: String,
+    current_base_url: String,
+) -> ui::ProviderSelectionPayload {
+    let next_provider = settings::normalize_provider(&provider);
+    let spec = settings::provider_spec(&next_provider);
+    let (preset_url, preset_model) = if next_provider != "custom" {
+        (Some(spec.base_url.to_string()), Some(spec.model.to_string()))
+    } else {
+        (None, None)
+    };
+    let effective_url = preset_url.clone().unwrap_or(current_base_url);
+    let effective_model = preset_model.clone().unwrap_or(current_model);
+
+    state.sync_gen.fetch_add(1, Ordering::SeqCst);
+    if let Ok(mut guard) = state.discovered_efforts.lock() {
+        guard.clear();
+    }
+
+    let api_key = settings::get_api_key_for_provider(&next_provider).unwrap_or_default();
+    let resolved = settings::resolve_effort_options(
+        &next_provider,
+        &effective_model,
+        settings::DEFAULT_REASONING_EFFORT,
+        &HashMap::new(),
+    );
+
+    spawn_quiet_models_sync(
+        app,
+        effective_url,
+        next_provider.clone(),
+        effective_model,
+        settings::DEFAULT_REASONING_EFFORT.to_string(),
+        (!api_key.trim().is_empty()).then(|| api_key.clone()),
+    );
+
+    ui::ProviderSelectionPayload {
+        provider: next_provider,
+        key_label: spec.key_label.to_string(),
+        key_placeholder: spec.key_placeholder.to_string(),
+        api_key,
+        base_url: preset_url,
+        model: preset_model,
+        effort_options_html: ui::render_effort_options_html(&resolved),
+        selected_effort: resolved.selected,
+    }
+}
+
+#[tauri::command]
+fn ui_resolve_efforts(
+    state: tauri::State<'_, AppState>,
+    provider: String,
+    model: String,
+    preferred: String,
+) -> ui::EffortHtmlPayload {
+    let resolved = match state.discovered_efforts.lock() {
+        Ok(map) => settings::resolve_effort_options(&provider, &model, &preferred, &map),
+        Err(_) => settings::resolve_effort_options(&provider, &model, &preferred, &HashMap::new()),
+    };
+    ui::EffortHtmlPayload {
+        options_html: ui::render_effort_options_html(&resolved),
+        selected: resolved.selected,
+    }
+}
+
+#[tauri::command]
+async fn ui_sync_models(
+    app: AppHandle,
+    base_url: String,
+    provider: String,
+    model: String,
+    preferred_effort: String,
+    api_key: Option<String>,
+) -> ui::ModelsSyncPayload {
+    run_models_sync(&app, base_url, provider, model, preferred_effort, false, api_key).await
+}
+
+#[tauri::command]
+fn ui_save_settings(
+    app: AppHandle,
+    state: tauri::State<'_, AppState>,
+    settings: Settings,
+    api_key: Option<String>,
+) -> ui::SaveSettingsOutcome {
+    if !settings.base_url.trim().is_empty() {
+        if let Err(err) = validate_external_url(&settings.base_url) {
+            return ui::SaveSettingsOutcome {
+                ok: false,
+                state: None,
+                open_hotkeys: ui::is_hotkey_error(&err),
+                error: Some(err),
+            };
+        }
+    }
+
+    let old = state
+        .settings
+        .lock()
+        .map(|s| s.clone())
+        .unwrap_or_default();
+
+    if let Err(err) = register_shortcuts(&app, &settings.hotkeys) {
+        let _ = register_shortcuts(&app, &old.hotkeys);
+        return ui::SaveSettingsOutcome {
+            ok: false,
+            state: None,
+            open_hotkeys: ui::is_hotkey_error(&err),
+            error: Some(err),
+        };
+    }
+
+    let saved = match settings::save_settings_disk(&settings) {
+        Ok(saved) => saved,
+        Err(err) => {
+            let _ = register_shortcuts(&app, &old.hotkeys);
+            return ui::SaveSettingsOutcome {
+                ok: false,
+                state: None,
+                open_hotkeys: false,
+                error: Some(err),
+            };
+        }
+    };
+
+    if let Some(ref key) = api_key {
+        if let Err(err) = settings::save_api_key_for_provider(&saved.provider, key) {
+            let _ = settings::save_settings_disk(&old);
+            let _ = register_shortcuts(&app, &old.hotkeys);
+            return ui::SaveSettingsOutcome {
+                ok: false,
+                state: None,
+                open_hotkeys: false,
+                error: Some(err),
+            };
+        }
+    }
+
+    let has_key = match api_key {
+        Some(key) => !key.trim().is_empty(),
+        None => settings::get_api_key_for_provider(&saved.provider)
+            .map(|k| !k.trim().is_empty())
+            .unwrap_or(false),
+    };
+    state.has_api_key.store(has_key, Ordering::SeqCst);
+
+    if let Ok(mut guard) = state.settings.lock() {
+        *guard = saved;
+    }
+    if let Ok(mut u) = state.ui.lock() {
+        u.show_settings = false;
+        u.error = None;
+    }
+    let snap = current_ui_snapshot(&app);
+    let _ = app.emit("ui-state", &snap);
+    ui::SaveSettingsOutcome {
+        ok: true,
+        state: Some(snap),
+        error: None,
+        open_hotkeys: false,
     }
 }
 
@@ -558,9 +766,9 @@ fn copy_text(text: String) -> Result<(), String> {
 #[tauri::command]
 fn copy_last_response(state: tauri::State<'_, AppState>) -> Result<(), String> {
     let md = state
-        .last_markdown
+        .ui
         .lock()
-        .map(|s| s.clone())
+        .map(|u| u.last_markdown.clone())
         .map_err(|_| "response buffer unavailable".to_string())?;
     if md.trim().is_empty() {
         return Err("nothing to copy".into());
@@ -589,7 +797,7 @@ fn cancel_stream(app: AppHandle, clear: Option<bool>) {
         ai::cancel_active_stream(&app, true);
     } else {
         ai::cancel_active_stream(&app, false);
-        let _ = app.emit("ai-done", ());
+        set_stream_finished(&app);
     }
 }
 
@@ -635,6 +843,9 @@ fn open_external_url(url: String) -> Result<(), String> {
 pub fn run() {
     let initial_settings = settings::load_settings_disk();
     let initial_hotkeys = initial_settings.hotkeys.clone();
+    let initial_has_key = settings::get_api_key_for_provider(&initial_settings.provider)
+        .map(|k| !k.trim().is_empty())
+        .unwrap_or(false);
 
     let builder = tauri::Builder::default()
         .manage(AppState {
@@ -646,8 +857,8 @@ pub fn run() {
             tray_visible: AtomicBool::new(true),
             discovered_efforts: Mutex::new(HashMap::new()),
             sync_gen: AtomicU64::new(0),
-            startup_error: Mutex::new(None),
-            last_markdown: Mutex::new(String::new()),
+            ui: Mutex::new(ui::UiState::default()),
+            has_api_key: AtomicBool::new(initial_has_key),
         })
         .plugin(tauri_plugin_global_shortcut::Builder::new().build());
 
@@ -721,10 +932,7 @@ pub fn run() {
             tray_builder.build(app)?;
 
             if let Some(err) = register_shortcuts_startup(handle, &initial_hotkeys) {
-                if let Ok(mut guard) = handle.state::<AppState>().startup_error.lock() {
-                    *guard = Some(err.clone());
-                }
-                let _ = handle.emit("ai-error", err);
+                set_ui_error(handle, err);
             }
 
             std::thread::spawn(markdown::warm_up);
@@ -732,13 +940,14 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
-            get_ui_bootstrap,
-            load_settings,
-            save_settings,
-            get_api_key,
-            save_api_key,
-            resolve_effort_options,
-            fetch_provider_models,
+            ui_bootstrap,
+            ui_open_settings,
+            ui_close_settings,
+            ui_dismiss_error,
+            ui_select_provider,
+            ui_resolve_efforts,
+            ui_sync_models,
+            ui_save_settings,
             copy_text,
             copy_last_response,
             trigger_capture_full,
@@ -805,15 +1014,19 @@ mod tests {
 
     #[test]
     fn validate_hotkeys_rejects_duplicates_and_invalid_syntax() {
-        let mut dup = HotkeyConfig::default();
-        dup.toggle_tray = dup.capture_full.clone();
+        let dup = HotkeyConfig {
+            toggle_tray: HotkeyConfig::default().capture_full,
+            ..Default::default()
+        };
         let err = validate_hotkeys(&dup).err().unwrap();
         assert!(err.contains("duplicate shortcut"));
         assert!(err.contains("Show / Hide Tray"));
         assert!(err.contains("Full Capture"));
 
-        let mut bad = HotkeyConfig::default();
-        bad.cancel_clear = "NotARealKey+++".into();
+        let bad = HotkeyConfig {
+            cancel_clear: "NotARealKey+++".into(),
+            ..Default::default()
+        };
         let err_bad = validate_hotkeys(&bad).err().unwrap();
         assert!(err_bad.contains("Cancel / Clear"));
     }

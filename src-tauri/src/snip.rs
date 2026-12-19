@@ -1,6 +1,6 @@
 use crate::capture::{self, PendingSnip};
 use crate::{ai, register_snip_escape, unregister_snip_escape};
-use tauri::{AppHandle, Emitter};
+use tauri::AppHandle;
 
 pub fn clamp_drag_point(x: i32, y: i32, w: i32, h: i32) -> (i32, i32) {
     (x.clamp(0, w.max(0)), y.clamp(0, h.max(0)))
@@ -36,9 +36,11 @@ pub fn place_badge_origin(
 
 pub fn write_bgra_pair_into(rgba: &[u8], bright: &mut [u8], dim: &mut [u8]) {
     for ((src, b_dst), d_dst) in rgba
-        .chunks_exact(4)
-        .zip(bright.chunks_exact_mut(4))
-        .zip(dim.chunks_exact_mut(4))
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .zip(bright.as_chunks_mut::<4>().0.iter_mut())
+        .zip(dim.as_chunks_mut::<4>().0.iter_mut())
     {
         let (r, g, b) = (src[0], src[1], src[2]);
         b_dst[0] = b;
@@ -74,7 +76,7 @@ mod win {
     use windows::Win32::Graphics::Gdi::{
         BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateDIBSection,
         CreateFontW, CreatePen, CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, EndPaint,
-        FrameRect, GetDC, InvalidateRect, ReleaseDC, RoundRect, SelectObject, SetBkMode,
+        FillRect, FrameRect, GetDC, InvalidateRect, ReleaseDC, RoundRect, SelectObject, SetBkMode,
         SetTextColor, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, DT_CALCRECT,
         DT_CENTER, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, HBITMAP, HBRUSH, HDC, HFONT, HGDIOBJ,
         HPEN, PAINTSTRUCT, PS_SOLID, SRCCOPY, TRANSPARENT,
@@ -244,6 +246,7 @@ mod win {
         )
     }
 
+    #[allow(clippy::too_many_arguments)]
     unsafe fn draw_pill(
         hdc: HDC,
         font: HFONT,
@@ -323,7 +326,7 @@ mod win {
             RECT { left: rx1 - t, top: ry1 - arm, right: rx1, bottom: ry1 },
         ];
         for rc in rects {
-            let _ = windows::Win32::Graphics::Gdi::FillRect(hdc, &rc, brush);
+            let _ = FillRect(hdc, &rc, brush);
         }
     }
 
@@ -579,7 +582,7 @@ mod win {
             .name("mark-snip".into())
             .spawn(move || {
                 if let Err(err) = run_snip_loop(&app, pending) {
-                    let _ = app.emit("ai-error", err);
+                    crate::set_ui_error(&app, err);
                 }
             })
             .map_err(|e| format!("failed to spawn snip thread: {e}"))?;

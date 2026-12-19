@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 use std::sync::atomic::Ordering;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter, Manager};
+use tauri::{AppHandle, Manager};
 
 static MODELS_CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
 static STREAM_CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
@@ -123,10 +123,7 @@ pub fn cancel_active_stream(app: &AppHandle, clear_ui: bool) {
         }
     }
     if clear_ui {
-        if let Ok(mut md_guard) = state.last_markdown.lock() {
-            md_guard.clear();
-        }
-        let _ = app.emit("ai-clear", ());
+        crate::set_stream_cleared(app);
     }
 }
 
@@ -152,10 +149,7 @@ pub fn start_stateless_stream(app: AppHandle, base64_jpeg: String) {
         }
     });
 
-    if let Ok(mut md_guard) = state.last_markdown.lock() {
-        md_guard.clear();
-    }
-    let _ = app.emit("ai-start", ());
+    crate::set_stream_started(&app);
 
     let settings: Settings = state
         .settings
@@ -166,8 +160,8 @@ pub fn start_stateless_stream(app: AppHandle, base64_jpeg: String) {
     let api_key = match get_api_key_for_provider(&settings.provider) {
         Ok(k) if !k.trim().is_empty() => k,
         Ok(_) => {
-            let _ = app.emit(
-                "ai-error",
+            crate::set_ui_error(
+                &app,
                 format!(
                     "API key missing for {}. Press {} and open Settings to save your API key.",
                     provider_display_name(&settings.provider),
@@ -177,7 +171,7 @@ pub fn start_stateless_stream(app: AppHandle, base64_jpeg: String) {
             return;
         }
         Err(err) => {
-            let _ = app.emit("ai-error", err);
+            crate::set_ui_error(&app, err);
             return;
         }
     };
@@ -192,9 +186,9 @@ pub fn start_stateless_stream(app: AppHandle, base64_jpeg: String) {
                 *guard = None;
             }
             if let Err(err) = res {
-                let _ = app_handle.emit("ai-error", err);
+                crate::set_ui_error(&app_handle, err);
             } else {
-                let _ = app_handle.emit("ai-done", ());
+                crate::set_stream_finished(&app_handle);
             }
         }
     })
@@ -530,10 +524,8 @@ async fn stream_request(
                         && full_md.len() != last_rendered_len
                         && state.stream_gen.load(Ordering::SeqCst) == my_gen
                     {
-                        if let Ok(mut md_guard) = state.last_markdown.lock() {
-                            *md_guard = full_md.clone();
-                        }
-                        let _ = app.emit("ai-html", crate::markdown::render_markdown_to_html(&full_md));
+                        let html = crate::markdown::render_markdown_to_html(&full_md);
+                        crate::set_stream_markdown(app, &full_md, html);
                     }
                     return Ok(());
                 }
@@ -541,13 +533,11 @@ async fn stream_request(
             }
         }
         if got_chunk
-            && last_render.map_or(true, |t| t.elapsed() >= Duration::from_millis(40))
+            && last_render.is_none_or(|t| t.elapsed() >= Duration::from_millis(40))
             && state.stream_gen.load(Ordering::SeqCst) == my_gen
         {
-            if let Ok(mut md_guard) = state.last_markdown.lock() {
-                *md_guard = full_md.clone();
-            }
-            let _ = app.emit("ai-html", crate::markdown::render_markdown_to_html(&full_md));
+            let html = crate::markdown::render_markdown_to_html(&full_md);
+            crate::set_stream_markdown(app, &full_md, html);
             last_rendered_len = full_md.len();
             last_render = Some(Instant::now());
         }
@@ -570,10 +560,8 @@ async fn stream_request(
         && full_md.len() != last_rendered_len
         && state.stream_gen.load(Ordering::SeqCst) == my_gen
     {
-        if let Ok(mut md_guard) = state.last_markdown.lock() {
-            *md_guard = full_md.clone();
-        }
-        let _ = app.emit("ai-html", crate::markdown::render_markdown_to_html(&full_md));
+        let html = crate::markdown::render_markdown_to_html(&full_md);
+        crate::set_stream_markdown(app, &full_md, html);
     }
 
     Ok(())

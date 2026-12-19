@@ -1,50 +1,76 @@
-:root {
+//! Stylesheet builder for the embedded Mark overlay.
+//! Every visual token, layout rule, and fallback is emitted directly from Rust
+//! so the static WebView ships zero standalone CSS files.
+
+const BRAND_COLOR: &str = "#38bdf8";
+const BRAND_STRONG: &str = "#0ea5e9";
+const BRAND_SOFT: &str = "#7dd3fc";
+const STEALTH_COLOR: &str = "#34d399";
+const STEALTH_SOFT: &str = "#6ee7b7";
+const DANGER_COLOR: &str = "#fb7185";
+const DANGER_SOFT: &str = "#fecdd3";
+const WARN_COLOR: &str = "#fbbf24";
+const WARN_SOFT: &str = "#fde68a";
+const SURFACE_CONTROL: &str = "rgba(2, 6, 23, 0.78)";
+const SURFACE_CARD: &str = "rgba(15, 23, 42, 0.56)";
+const SURFACE_ELEVATED: &str = "#0f172a";
+const TEXT_PRIMARY: &str = "#f1f5f9";
+const TEXT_BODY: &str = "#e2e8f0";
+const TEXT_MUTED: &str = "#b8c5d6";
+const BORDER_SUBTLE: &str = "rgba(148, 163, 184, 0.24)";
+const BORDER_HAIRLINE: &str = "rgba(255, 255, 255, 0.08)";
+const BORDER_CONTROL: &str = "rgba(148, 163, 184, 0.52)";
+const SCROLLBAR_THUMB: &str = "rgba(148, 163, 184, 0.55)";
+
+fn tokens_and_base() -> String {
+    format!(
+        r#":root {{
   color-scheme: dark;
   --in-oklab: ;
   --target-size: 24px;
-  --brand-color: #38bdf8;
-  --brand-strong: #0ea5e9;
-  --brand-soft: #7dd3fc;
-  --stealth-color: #34d399;
-  --stealth-soft: #6ee7b7;
-  --danger-color: #fb7185;
-  --danger-soft: #fecdd3;
-  --warn-color: #fbbf24;
-  --warn-soft: #fde68a;
+  --brand-color: {BRAND_COLOR};
+  --brand-strong: {BRAND_STRONG};
+  --brand-soft: {BRAND_SOFT};
+  --stealth-color: {STEALTH_COLOR};
+  --stealth-soft: {STEALTH_SOFT};
+  --danger-color: {DANGER_COLOR};
+  --danger-soft: {DANGER_SOFT};
+  --warn-color: {WARN_COLOR};
+  --warn-soft: {WARN_SOFT};
   --shell-opacity: 0.82;
-  --surface-control: rgba(2, 6, 23, 0.78);
-  --surface-card: rgba(15, 23, 42, 0.56);
-  --surface-elevated: #0f172a;
-  --text-primary: #f1f5f9;
-  --text-body: #e2e8f0;
-  --text-muted: #b8c5d6;
-  --border-subtle: rgba(148, 163, 184, 0.24);
-  --border-hairline: rgba(255, 255, 255, 0.08);
-  --border-control: rgba(148, 163, 184, 0.52);
-  --scrollbar-thumb: rgba(148, 163, 184, 0.55);
+  --surface-control: {SURFACE_CONTROL};
+  --surface-card: {SURFACE_CARD};
+  --surface-elevated: {SURFACE_ELEVATED};
+  --text-primary: {TEXT_PRIMARY};
+  --text-body: {TEXT_BODY};
+  --text-muted: {TEXT_MUTED};
+  --border-subtle: {BORDER_SUBTLE};
+  --border-hairline: {BORDER_HAIRLINE};
+  --border-control: {BORDER_CONTROL};
+  --scrollbar-thumb: {SCROLLBAR_THUMB};
   --scrollbar-track: transparent;
-}
+}}
 
-@supports (background: linear-gradient(in oklab, white, black)) {
-  :root {
+@supports (background: linear-gradient(in oklab, white, black)) {{
+  :root {{
     --in-oklab: in oklab;
-  }
-}
+  }}
+}}
 
-@media (pointer: coarse) {
-  :root {
+@media (pointer: coarse) {{
+  :root {{
     --target-size: 44px;
-  }
-}
+  }}
+}}
 
 *,
 *::before,
-*::after {
+*::after {{
   box-sizing: border-box;
-}
+}}
 
 html,
-body {
+body {{
   background: transparent;
   color: var(--text-primary);
   margin: 0;
@@ -52,18 +78,18 @@ body {
   overflow: hidden;
   font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
   -webkit-font-smoothing: antialiased;
-}
+}}
 
-::selection {
+::selection {{
   background: rgba(56, 189, 248, 0.34);
   color: #ffffff;
-}
+}}
 
-svg[hidden] {
-  display: none;
-}
+[hidden] {{
+  display: none !important;
+}}
 
-.visually-hidden:where(:not(:focus-within, :active)) {
+.visually-hidden:where(:not(:focus-within, :active)) {{
   position: absolute !important;
   clip-path: inset(50%) !important;
   overflow: hidden !important;
@@ -73,9 +99,13 @@ svg[hidden] {
   padding: 0 !important;
   border: 0 !important;
   white-space: nowrap !important;
+}}
+"#
+    )
 }
 
-#app-shell {
+fn shell_and_header() -> &'static str {
+    r#"#app-shell {
   container: shell / inline-size;
   display: flex;
   flex-direction: column;
@@ -110,7 +140,6 @@ svg[hidden] {
   cursor: grabbing;
 }
 
-/* Header */
 .app-header {
   position: relative;
   display: flex;
@@ -243,10 +272,6 @@ svg[hidden] {
   border: 1px solid rgba(255, 255, 255, 0.07);
 }
 
-.model-chip[hidden] {
-  display: none;
-}
-
 .header-actions {
   display: flex;
   align-items: center;
@@ -262,10 +287,6 @@ svg[hidden] {
   font-size: 0.6875rem;
   font-weight: 500;
   color: var(--brand-soft);
-}
-
-.streaming-badge[hidden] {
-  display: none;
 }
 
 .pulse-dot {
@@ -308,10 +329,6 @@ svg[hidden] {
   color: #ffffff;
 }
 
-.icon-btn[hidden] {
-  display: none;
-}
-
 .icon-btn[data-copied] {
   border-color: rgba(52, 211, 153, 0.72);
   background: rgba(16, 185, 129, 0.16);
@@ -344,9 +361,11 @@ svg[hidden] {
   width: 0.72rem;
   height: 0.72rem;
 }
+"#
+}
 
-/* Main scroller with scroll-state shadow hints */
-.main-wrap {
+fn scroller_and_footer() -> &'static str {
+    r#".main-wrap {
   position: relative;
   flex: 1 1 0%;
   min-block-size: 0;
@@ -446,10 +465,6 @@ svg[hidden] {
   transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
 }
 
-.jump-bottom-btn[hidden] {
-  display: none;
-}
-
 .jump-bottom-btn:hover {
   background: rgba(14, 165, 233, 0.22);
   border-color: var(--brand-color);
@@ -461,7 +476,6 @@ svg[hidden] {
   height: 0.75rem;
 }
 
-/* Footer */
 .app-footer {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -499,9 +513,11 @@ kbd {
   line-height: 1.35;
   color: var(--text-primary);
 }
+"#
+}
 
-/* Empty / Ready state */
-.empty-state {
+fn views() -> &'static str {
+    r#".empty-state {
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -512,10 +528,6 @@ kbd {
   color: var(--text-muted);
   padding: 0.75rem 0.5rem;
   gap: 0.85rem;
-}
-
-.empty-state[hidden] {
-  display: none;
 }
 
 .empty-state p {
@@ -566,10 +578,6 @@ kbd {
   color: var(--warn-soft);
   font-size: 0.72rem;
   text-align: start;
-}
-
-.setup-banner[hidden] {
-  display: none;
 }
 
 .setup-banner svg {
@@ -662,7 +670,6 @@ kbd {
   text-wrap: pretty;
 }
 
-/* Error box */
 .error-box {
   border-radius: 0.625rem;
   border: 1px solid rgba(251, 113, 133, 0.42);
@@ -671,10 +678,6 @@ kbd {
   font-size: 0.75rem;
   color: var(--danger-soft);
   overflow-wrap: break-word;
-}
-
-.error-box[hidden] {
-  display: none;
 }
 
 .error-head {
@@ -707,7 +710,6 @@ kbd {
   margin-block-start: 0.7rem;
 }
 
-/* Loading state + semantic progress spinner */
 .loading-state {
   min-block-size: 100%;
   display: flex;
@@ -717,10 +719,6 @@ kbd {
   gap: 0.55rem;
   padding: 1rem;
   text-align: center;
-}
-
-.loading-state[hidden] {
-  display: none;
 }
 
 .loading-title {
@@ -733,10 +731,6 @@ kbd {
   font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
   font-size: 0.68rem;
   color: var(--text-muted);
-}
-
-.loading-sub[hidden] {
-  display: none;
 }
 
 @property --arc-start {
@@ -851,18 +845,16 @@ progress.loading-spinner:indeterminate {
     --arc-end: 372deg;
   }
 }
+"#
+}
 
-/* Settings form */
-.settings-form {
+fn settings_and_controls() -> &'static str {
+    r#".settings-form {
   display: flex;
   flex-direction: column;
   gap: 0.7rem;
   font-size: 0.75rem;
   color: var(--text-body);
-}
-
-.settings-form[hidden] {
-  display: none;
 }
 
 .settings-head {
@@ -990,7 +982,6 @@ progress.loading-spinner:indeterminate {
   display: block;
 }
 
-/* Branded customizable select with graceful fallback */
 .brand-select option {
   background: var(--surface-elevated);
   color: var(--text-primary);
@@ -1054,7 +1045,6 @@ progress.loading-spinner:indeterminate {
   color: var(--brand-color);
 }
 
-/* Custom range slider */
 .brand-slider {
   --slider-track-size: 0.375rem;
   --slider-thumb-size: 0.95rem;
@@ -1209,11 +1199,6 @@ progress.loading-spinner:indeterminate {
   color: var(--text-muted);
 }
 
-.field-hint[hidden] {
-  display: none;
-}
-
-/* Hotkeys animated <details> disclosure */
 .disclosure-card {
   gap: 0;
   padding: 0;
@@ -1337,17 +1322,12 @@ details[open] > .disclosure-summary > .disclosure-chevron {
   font-size: 0.72rem;
 }
 
-.status-msg[hidden] {
-  display: none;
-}
-
 .status-err {
   border: 1px solid rgba(251, 113, 133, 0.45);
   background: rgba(76, 5, 25, 0.62);
   color: var(--danger-soft);
 }
 
-/* Sticky settings actions */
 .form-actions {
   position: sticky;
   inset-block-end: -0.75rem;
@@ -1363,7 +1343,6 @@ details[open] > .disclosure-summary > .disclosure-chevron {
   backdrop-filter: blur(14px);
 }
 
-/* Buttons */
 .btn-secondary,
 .btn-primary,
 .btn-ghost {
@@ -1423,7 +1402,6 @@ details[open] > .disclosure-summary > .disclosure-chevron {
   cursor: default;
 }
 
-/* Scrollbar */
 .overlay-scroll {
   scrollbar-width: auto;
   scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
@@ -1443,7 +1421,6 @@ details[open] > .disclosure-summary > .disclosure-chevron {
   }
 }
 
-/* Focus & press feedback */
 :is(a, button, input, select, textarea, summary, [tabindex]):focus-visible {
   outline: 2px solid var(--brand-color);
   outline-offset: 2px;
@@ -1459,9 +1436,11 @@ details[open] > .disclosure-summary > .disclosure-chevron {
     scale: 0.97;
   }
 }
+"#
+}
 
-/* Markdown output */
-.markdown-body {
+fn markdown() -> &'static str {
+    r#".markdown-body {
   font-size: 0.875rem;
   line-height: 1.6;
   color: var(--text-body);
@@ -1596,7 +1575,6 @@ details[open] > .disclosure-summary > .disclosure-chevron {
   color: var(--brand-soft);
 }
 
-/* Code blocks with header bar */
 .code-block {
   margin: 0.7rem 0;
   border-radius: 0.5rem;
@@ -1674,7 +1652,6 @@ details[open] > .disclosure-summary > .disclosure-chevron {
   color: var(--danger-soft);
 }
 
-/* Tables */
 .table-wrap {
   overflow-x: auto;
   max-inline-size: 100%;
@@ -1716,16 +1693,17 @@ details[open] > .disclosure-summary > .disclosure-chevron {
   background: rgba(255, 255, 255, 0.03);
 }
 
-/* KaTeX display */
 .markdown-body .katex-display {
   overflow-x: auto;
   overflow-y: hidden;
   padding: 0.35rem 0.15rem;
   margin: 0.6rem 0;
 }
+"#
+}
 
-/* Container queries for compact overlay widths */
-@container shell (inline-size < 24rem) {
+fn responsive_and_a11y() -> &'static str {
+    r#"@container shell (inline-size < 24rem) {
   .model-chip {
     display: none;
   }
@@ -1741,7 +1719,6 @@ details[open] > .disclosure-summary > .disclosure-chevron {
   }
 }
 
-/* High contrast & forced colors */
 @media (prefers-contrast: more) {
   :root {
     --border-subtle: rgba(226, 232, 240, 0.55);
@@ -1802,4 +1779,57 @@ details[open] > .disclosure-summary > .disclosure-chevron {
     background: #020617;
     color: #e2e8f0;
   }
+}
+"#
+}
+
+pub fn render_css() -> String {
+    let base = tokens_and_base();
+    let sections = [
+        base.as_str(),
+        shell_and_header(),
+        scroller_and_footer(),
+        views(),
+        settings_and_controls(),
+        markdown(),
+        responsive_and_a11y(),
+    ];
+    let total_len: usize = sections.iter().map(|s| s.len()).sum();
+    let mut out = String::with_capacity(total_len);
+    for section in sections {
+        out.push_str(section);
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rendered_css_has_balanced_braces_and_required_rules() {
+        let css = render_css();
+        let opens = css.bytes().filter(|&b| b == b'{').count();
+        let closes = css.bytes().filter(|&b| b == b'}').count();
+        assert_eq!(opens, closes, "unbalanced CSS braces");
+        assert!(opens > 100);
+
+        assert_eq!(css.matches("[hidden]").count(), 1);
+        assert!(css.contains("[hidden] {\n  display: none !important;\n}"));
+        for needle in [
+            "#app-shell",
+            ".brand-select",
+            ".brand-slider",
+            ".code-header",
+            ".app-footer",
+            "progress.loading-spinner:indeterminate",
+            "@supports not (container-type: scroll-state)",
+            "@supports not (opacity: progress(1, 0, 100))",
+            "@supports not (background-clip: border-area)",
+            "@container shell (inline-size < 24rem)",
+            "@media (forced-colors: active)",
+        ] {
+            assert!(css.contains(needle), "missing CSS rule: {needle}");
+        }
+    }
 }

@@ -6,7 +6,7 @@
 [![Tauri v2](https://img.shields.io/badge/Tauri-v2-24C8DB.svg)](https://v2.tauri.app/)
 [![Platform](https://img.shields.io/badge/Windows-10%20%2F%2011%20x64-0078D6.svg)](#requirements)
 [![Frontend](https://img.shields.io/badge/Node%20%2F%20npm-Zero-2ea44f.svg)](#architecture)
-[![Portable Binary](https://img.shields.io/badge/Single%20Binary-~8.6%20MiB-1f6feb.svg)](#quick-start)
+[![Portable Binary](https://img.shields.io/badge/Single%20Binary-~8.7%20MiB-1f6feb.svg)](#quick-start)
 
 Mark captures your active monitor or a selected screen region directly into RAM, streams a single-turn Markdown + KaTeX answer from an OpenAI-compatible vision API, and renders it inside an always-on-top overlay excluded from screen capture (`WDA_EXCLUDEFROMCAPTURE`).
 
@@ -68,7 +68,7 @@ $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
 # Type and lint check (0 errors, 0 warnings)
 cargo check --manifest-path C:\Mark\src-tauri\Cargo.toml
 
-# Run unit tests (26 tests across ai, capture, markdown, settings, snip, stealth, hotkeys)
+# Run unit tests (30 tests across ai, capture, markdown, settings, snip, stealth, ui, ui_style, hotkeys)
 cargo test --manifest-path C:\Mark\src-tauri\Cargo.toml
 
 # Build optimized standalone release binary
@@ -83,9 +83,8 @@ Copy-Item -Force C:\Mark\src-tauri\target\release\mark.exe C:\Mark\Mark.exe
 ```text
 C:\Mark
 ├── ui/
-│   ├── index.html          # Shell markup, Settings form, footer hints
-│   ├── style.css           # Translucent dark theme, GFM tables, code blocks
-│   ├── app.js              # Thin WebView glue (bootstrap, setHTML sanitizer, rAF, KaTeX)
+│   ├── index.html          # Minimal 15-line WebView host shell
+│   ├── app.js              # Thin DOM/event bridge (setHTML sanitizer, rAF, KaTeX, ARIA sync)
 │   └── vendor/katex/       # Offline KaTeX JS, CSS, and 20 .woff2 fonts
 └── src-tauri/
     ├── Cargo.toml          # Tauri v2, Win32 APIs, thin LTO release profile
@@ -93,7 +92,9 @@ C:\Mark
     ├── build.rs            # Release vs. dev capability ACL gating
     └── src/
         ├── main.rs         # Windows GUI subsystem entrypoint
-        ├── lib.rs          # AppState, tray icon, global shortcuts, IPC commands
+        ├── lib.rs          # AppState, tray icon, global shortcuts, consolidated UI IPC
+        ├── ui.rs           # Rust UI state machine, ViewModels, and HTML template renderer
+        ├── ui_style.rs     # Modular Rust CSS generator (zero standalone style.css)
         ├── stealth.rs      # Win32 stealth styles, WDA_EXCLUDEFROMCAPTURE, UTF-16 clipboard
         ├── snip.rs         # Native GDI region snip overlay (MarkNativeSnipOverlay)
         ├── capture.rs      # Multi-monitor capture, clamp crop, RGBA->RGB, JPEG->base64
