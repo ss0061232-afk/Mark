@@ -575,4 +575,30 @@ mod tests {
         assert!(is_hotkey_error("Register Full Capture failed"));
         assert!(!is_hotkey_error("HTTP 502: bad gateway"));
     }
+
+    #[test]
+    fn release_index_html_and_csp_preserve_stylesheet_injection() {
+        let html = include_str!("../../ui/index.html");
+        let lower = html.to_ascii_lowercase();
+        assert!(
+            !lower.contains("<style"),
+            "ui/index.html must not contain inline <style> tags; Tauri injects a style-src nonce that disables 'unsafe-inline'"
+        );
+        for seg in lower.split("<script").skip(1) {
+            let (attrs, rest) = seg.split_once('>').expect("unclosed <script tag");
+            let body = rest
+                .split_once("</script>")
+                .map(|(b, _)| b.trim())
+                .expect("missing </script>");
+            assert!(
+                attrs.contains("src=") && body.is_empty(),
+                "ui/index.html must only use external scripts without inline bodies"
+            );
+        }
+
+        let conf = include_str!("../tauri.conf.json");
+        assert!(conf.contains("style-src 'self' 'unsafe-inline'"));
+        assert!(conf.contains("style-src-attr 'unsafe-inline'"));
+        assert!(conf.contains("script-src 'self'"));
+    }
 }

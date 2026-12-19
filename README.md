@@ -68,7 +68,7 @@ $env:PATH = "$env:USERPROFILE\.cargo\bin;$env:PATH"
 # Type and lint check (0 errors, 0 warnings)
 cargo check --manifest-path C:\Mark\src-tauri\Cargo.toml
 
-# Run unit tests (30 tests across ai, capture, markdown, settings, snip, stealth, ui, ui_style, hotkeys)
+# Run unit tests (31 tests across ai, capture, markdown, settings, snip, stealth, ui, ui_style, hotkeys)
 cargo test --manifest-path C:\Mark\src-tauri\Cargo.toml
 
 # Build optimized standalone release binary
@@ -83,7 +83,7 @@ Copy-Item -Force C:\Mark\src-tauri\target\release\mark.exe C:\Mark\Mark.exe
 ```text
 C:\Mark
 ├── ui/
-│   ├── index.html          # Minimal 15-line WebView host shell
+│   ├── index.html          # Minimal 14-line WebView host shell
 │   ├── app.js              # Thin DOM/event bridge (setHTML sanitizer, rAF, KaTeX, ARIA sync)
 │   └── vendor/katex/       # Offline KaTeX JS, CSS, and 20 .woff2 fonts
 └── src-tauri/

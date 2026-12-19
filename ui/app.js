@@ -595,10 +595,24 @@
   }
 
   invoke("ui_bootstrap").then((boot) => {
-    const style = document.createElement("style");
-    style.id = "mark-style";
-    style.textContent = boot.css;
-    document.head.append(style);
+    // Constructable stylesheets bypass CSP style-src nonces that disable 'unsafe-inline'.
+    let applied = false;
+    if ("adoptedStyleSheets" in document && typeof CSSStyleSheet === "function") {
+      try {
+        const sheet = new CSSStyleSheet();
+        sheet.replaceSync(boot.css);
+        document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+        applied = true;
+      } catch {
+        applied = false;
+      }
+    }
+    if (!applied) {
+      const style = document.createElement("style");
+      style.id = "mark-style";
+      style.textContent = boot.css;
+      document.head.append(style);
+    }
     shell.innerHTML = boot.shellHtml;
     cacheRefs();
     wireDomEvents();
@@ -655,5 +669,7 @@
         });
       }),
     ]);
-  }).catch(() => {});
+  }).catch((err) => {
+    console.error("Mark bootstrap failed:", err);
+  });
 })();
